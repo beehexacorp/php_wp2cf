@@ -42,7 +42,7 @@ Cloudflare Workers cannot run PHP, so the migrated site is static HTML. PHP is o
 With Composer:
 
 ```bash
-composer global require beehexacorp/wp2cf
+composer global require beehexa/wp2cf
 wp2cf help
 ```
 
