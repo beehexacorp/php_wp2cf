@@ -1,6 +1,6 @@
 #!/usr/bin/env php
 <?php
-// wp2php command line entry point: dispatches to skills/wp2php/scripts/*.
+// wp2cf command line entry point: dispatches to skills/wp2php/scripts/*.
 declare(strict_types=1);
 
 $scripts = dirname(__DIR__) . '/skills/wp2php/scripts';
@@ -20,9 +20,9 @@ if (isset($php[$cmd])) {
     $parts = ['bash', $scripts . '/' . $sh[$cmd]];
 } else {
     fwrite(STDERR, <<<TXT
-    wp2php: migrate a public WordPress site to a static site on Cloudflare Workers
+    wp2cf: migrate a public WordPress site to a static site on Cloudflare Workers
 
-    Usage: wp2php <command> [args]
+    Usage: wp2cf <command> [args]
       migrate <url> [workspace] [--full]   whole pipeline (sample of 3 pages unless --full)
       survey <url> --out <ws>              inspect the site
       export --out <ws>                    REST + crawl, download assets

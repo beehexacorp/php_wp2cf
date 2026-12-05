@@ -1,32 +1,32 @@
-# wp2php
+# wp2cf (PHP)
 
-Migrate a public WordPress site to a **static site on Cloudflare Workers**, with the whole pipeline written in **PHP 8.4+**. No Astro, no Node framework, no Composer dependencies.
+**wp2cf**: `wp` = WordPress, `cf` = Cloudflare. Migrate a public WordPress site to a **static site on Cloudflare Workers**, with the whole pipeline written in **PHP 8.4+**. No Astro, no Node framework, no Composer dependencies.
 
 You give it a URL. It keeps **every old URL**, downloads all media and theme assets, rebuilds the pages as plain HTML that the original theme CSS still styles, checks 100% URL coverage, diffs the result against the live site pixel by pixel, and deploys a **noindex preview**. Going live is a manual, deliberate step.
 
-It also ships as a [Claude Code](https://claude.com/claude-code) skill (`/wp2php <url>`), so an AI agent can run and supervise the migration.
+It also ships as a [Claude Code](https://claude.com/claude-code) skill (skill name `wp2php`, to avoid clashing with the Node skill `wp2cf`: `/wp2php <url>`), so an AI agent can run and supervise the migration.
 
-> Status: early (0.1.0). Verified end to end on one Bricks/WooCommerce site (209 pages, 3,635 assets, 100% URL coverage, average visual diff under 2%). There are no automated tests yet. Expect rough edges on other themes. Issues and pull requests are welcome.
+> Status: early (0.1.1). Verified end to end on one Bricks/WooCommerce site (209 pages, 3,635 assets, 100% URL coverage, average visual diff under 2%). There are no automated tests yet. Expect rough edges on other themes. Issues and pull requests are welcome.
 
 ## Why
 
 - WordPress hosting is a recurring cost and a security chore for sites that rarely change.
 - A static site on Cloudflare is fast, cheap and has no PHP or database to patch.
-- Rebuilding a theme by hand is slow and changes the look. wp2php keeps the original HTML and CSS.
+- Rebuilding a theme by hand is slow and changes the look. wp2cf keeps the original HTML and CSS.
 
 ## What it does
 
 | Step | Command | Result |
 | :-- | :-- | :-- |
-| Survey | `wp2php survey <url> --out <ws>` | REST availability, counts, theme, plugins, sitemaps, risks |
-| Export | `wp2php export --out <ws>` | REST API + full crawl, assets downloaded to the same paths |
-| Scaffold | `wp2php scaffold --out <ws>` | `wrangler.jsonc`, `_redirects`, `_headers` |
-| Build | `wp2php build --out <ws>` | `dist/` with pages, `sitemap.xml`, `feed.xml`, `404.html` |
-| Verify | `wp2php verify --out <ws>` | URL coverage, broken links, empty files, 25 MB limit |
-| Compare | `wp2php compare --out <ws> --target <url>` | old / new / diff PNGs and a ranked report |
-| Deploy | `wp2php deploy <ws> preview` | noindex preview on `workers.dev` |
+| Survey | `wp2cf survey <url> --out <ws>` | REST availability, counts, theme, plugins, sitemaps, risks |
+| Export | `wp2cf export --out <ws>` | REST API + full crawl, assets downloaded to the same paths |
+| Scaffold | `wp2cf scaffold --out <ws>` | `wrangler.jsonc`, `_redirects`, `_headers` |
+| Build | `wp2cf build --out <ws>` | `dist/` with pages, `sitemap.xml`, `feed.xml`, `404.html` |
+| Verify | `wp2cf verify --out <ws>` | URL coverage, broken links, empty files, 25 MB limit |
+| Compare | `wp2cf compare --out <ws> --target <url>` | old / new / diff PNGs and a ranked report |
+| Deploy | `wp2cf deploy <ws> preview` | noindex preview on `workers.dev` |
 
-`wp2php migrate <url>` runs all of it. By default it migrates a **sample of 3 pages** so you can look at the result first; add `--full` for the whole site.
+`wp2cf migrate <url>` runs all of it. By default it migrates a **sample of 3 pages** so you can look at the result first; add `--full` for the whole site.
 
 ## Requirements
 
@@ -42,15 +42,15 @@ Cloudflare Workers cannot run PHP, so the migrated site is static HTML. PHP is o
 With Composer:
 
 ```bash
-composer global require beehexacorp/wp2php
-wp2php help
+composer global require beehexacorp/wp2cf
+wp2cf help
 ```
 
 From source:
 
 ```bash
 git clone https://github.com/beehexacorp/php_wp2cf.git
-php php_wp2cf/bin/wp2php help
+php php_wp2cf/bin/wp2cf help
 ```
 
 As a Claude Code skill:
@@ -64,13 +64,13 @@ then type `/wp2php https://example.com` in Claude Code. The agent instructions a
 ## Quick start
 
 ```bash
-wp2php migrate https://example.com ./example          # sample: 3 pages, preview deploy
-wp2php migrate https://example.com ./example --full   # the whole site
+wp2cf migrate https://example.com ./example          # sample: 3 pages, preview deploy
+wp2cf migrate https://example.com ./example --full   # the whole site
 ```
 
 Optional config in `~/.config/wp2php/env`: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `WP2PHP_PREVIEW_ZONE`, `WP2PHP_WORKSPACE`, `WP2PHP_NO_DEPLOY=1`, `WP2PHP_NO_COMPARE=1`, `WP2PHP_NO_PLAYWRIGHT=1`, `WP2PHP_CHROME`.
 
-Everything stays in the workspace as plain files: `content/` (one HTML file per URL with JSON frontmatter), `public/` (assets), `dist/` (the build), `migration/` (survey, crawl, verify and compare results). Edit `content/pages/*.html`, run `wp2php build` again.
+Everything stays in the workspace as plain files: `content/` (one HTML file per URL with JSON frontmatter), `public/` (assets), `dist/` (the build), `migration/` (survey, crawl, verify and compare results). Edit `content/pages/*.html`, run `wp2cf build` again.
 
 ## How it works
 

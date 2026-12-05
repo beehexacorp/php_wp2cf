@@ -4,7 +4,7 @@ description: Migrate a public WordPress website to a static site on Cloudflare W
 license: MIT
 compatibility: Needs PHP 8.4+ (ext curl, dom, mbstring; gd for the visual compare), bash and curl. The visual compare uses Node + Playwright (scripts/shot.mjs) when present, else a Chrome/Chromium binary. Deploying needs Node (npx wrangler) and a Cloudflare account.
 metadata:
-  version: "0.1.0"
+  version: "0.1.1"
   derived-from: wp2cf 0.2.0 (Node/Astro version)
 ---
 
