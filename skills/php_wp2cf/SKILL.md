@@ -4,11 +4,13 @@ description: Migrate a public WordPress website to a static site on Cloudflare W
 license: MIT
 compatibility: Needs PHP 8.4+ (ext curl, dom, mbstring; gd for the visual compare), bash and curl. The visual compare uses Node + Playwright (scripts/shot.mjs) when present, else a Chrome/Chromium binary. Deploying needs Node (npx wrangler) and a Cloudflare account.
 metadata:
-  version: "0.1.2"
+  version: "0.1.3"
   derived-from: wp2cf 0.2.0 (Node/Astro version)
 ---
 
-# php_wp2cf — WordPress → static site (PHP) → Cloudflare Workers
+# php_wp2cf: WordPress → static site (PHP) → Cloudflare Workers
+
+Command line: `wp2cf` (wp = WordPress, cf = Cloudflare); the same steps are available as `bin/wp2cf <command>`.
 
 Goal: the old site served statically from Cloudflare, **looking the same and
 keeping every URL**, no WordPress left. Input is only the public URL (no admin login, SSH or database dump).
@@ -19,7 +21,7 @@ explicit OK. Only migrate sites the user owns or is authorised to migrate.
 verify and the pixel diff are PHP 8.4+ with no Composer packages (built-in `Dom\HTMLDocument`, curl, GD).
 Two things have no PHP equivalent and stay Node: `wrangler` (the Cloudflare deploy tool, run through `npx`) and the
 screenshot helper `scripts/shot.mjs` (Playwright, because PHP cannot drive a browser). Cloudflare Workers cannot run
-PHP, so the migrated site is static HTML, exactly like wp2cf's.
+PHP, so the migrated site is static HTML.
 
 All scripts are in `scripts/` next to this file (call it `$SKILL`). Library code is in `lib/`.
 
@@ -57,9 +59,9 @@ raw HTML, verify and compare results.
    bash $SKILL/scripts/run.sh <url> [workspace]           # sample: 3 pages + preview deploy
    bash $SKILL/scripts/run.sh <url> [workspace] --full    # the whole site
    ```
-   Config (optional) `~/.config/wp2php/env`: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `WP2PHP_PREVIEW_ZONE`
-   (preview at `https://<site-slug>.<zone>`), `WP2PHP_WORKSPACE` (default `$PWD/wp2php-sites`), `WP2PHP_NO_DEPLOY=1`,
-   `WP2PHP_NO_COMPARE=1`, `WP2PHP_CHROME` (Chrome binary for the CLI fallback), `WP2PHP_NO_PLAYWRIGHT=1`.
+   Config (optional) `~/.config/wp2cf/env`: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `WP2CF_PREVIEW_ZONE`
+   (preview at `https://<site-slug>.<zone>`), `WP2CF_WORKSPACE` (default `$PWD/wp2cf-sites`), `WP2CF_NO_DEPLOY=1`,
+   `WP2CF_NO_COMPARE=1`, `WP2CF_CHROME` (Chrome binary for the CLI fallback), `WP2CF_NO_PLAYWRIGHT=1`.
    Full runs: sites with > 5000 URLs need `--max-pages 20000`; be gentle with small hosts: `--concurrency 2`.
    After template fixes, rerun the export without crawling and rebuild:
    `php $SKILL/scripts/export.php --out <ws> --no-crawl && php $SKILL/scripts/build.php --out <ws>`
@@ -100,11 +102,11 @@ raw HTML, verify and compare results.
    - files > 25 MB (`assetsLeftOnOrigin`) → an R2 bucket + redirect, or another host;
    - `?p=123` / `?page_id=` shortlinks are not covered by `_redirects` (path-only matching).
    Ask the user only for real choices (e.g. where form submissions should go); decide the rest.
-5. **Preview deploy** (safe: noindex; `run.sh` already does it unless `WP2PHP_NO_DEPLOY=1`):
+5. **Preview deploy** (safe: noindex; `run.sh` already does it unless `WP2CF_NO_DEPLOY=1`):
    ```bash
    bash $SKILL/scripts/deploy.sh <workspace> preview
    ```
-   → `https://<site-slug>.<WP2PHP_PREVIEW_ZONE>` if set (wrangler refuses if that hostname already has a DNS record —
+   → `https://<site-slug>.<WP2CF_PREVIEW_ZONE>` if set (wrangler refuses if that hostname already has a DNS record —
    never delete records to make room), plus `https://<name>-preview.<account-subdomain>.workers.dev`. Auth:
    `CLOUDFLARE_API_TOKEN` (Workers Scripts Edit; plus `CLOUDFLARE_ACCOUNT_ID` if the token sees several accounts) or
    `npx wrangler login`. Rerun `compare.php` against the preview URL once.

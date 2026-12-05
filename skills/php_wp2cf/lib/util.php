@@ -1,10 +1,10 @@
 <?php
-// Shared helpers for the wp2php pipeline. PHP 8.4+ (Dom\HTMLDocument), ext-curl, ext-mbstring. No Composer packages.
+// Shared helpers for the wp2cf pipeline. PHP 8.4+ (Dom\HTMLDocument), ext-curl, ext-mbstring. No Composer packages.
 declare(strict_types=1);
 
-const UA = 'Mozilla/5.0 (compatible; wp2php-migrator/1.0)';
+const UA = 'Mozilla/5.0 (compatible; wp2cf-migrator/1.0)';
 
-function logmsg(string ...$a): void { fwrite(STDERR, '[wp2php] ' . implode(' ', $a) . "\n"); }
+function logmsg(string ...$a): void { fwrite(STDERR, '[wp2cf] ' . implode(' ', $a) . "\n"); }
 function fail(string $m, int $code = 1): never { fwrite(STDERR, $m . "\n"); exit($code); }
 
 /** CLI args: --key value | --key=value | --flag ; positionals in $o['_'] */

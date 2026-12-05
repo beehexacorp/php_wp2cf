@@ -2,7 +2,7 @@
 // Step 6 — visual comparison old vs new. Usage:
 //   php compare.php --out <workspace> --target <http://127.0.0.1:8800 | https://preview…> [--n 12] [--paths /a/,/b/] [--height 3000]
 // Needs ext-gd, and a browser: preferably Node + Playwright (scripts/shot.mjs scrolls the page, so lazy-loaded images
-// load, and freezes animations); otherwise a Chrome/Chromium binary (WP2PHP_CHROME, or on PATH, or a Playwright download)
+// load, and freezes animations); otherwise a Chrome/Chromium binary (WP2CF_CHROME, or on PATH, or a Playwright download)
 // driven from the command line — that cannot scroll, so lazy-loaded content may differ between old and new: treat its
 // numbers as a rough guide only.
 // Screenshots both sites at desktop (1366) and mobile (390), computes the % of differing pixels, writes
@@ -18,7 +18,7 @@ if (empty($a['target'])) fail('usage: compare.php --out <dir> --target <url>', 2
 if (!extension_loaded('gd')) fail('ext-gd is required for compare.php', 2);
 
 function find_chrome(): ?string {
-    $c = array_filter([getenv('WP2PHP_CHROME') ?: null, 'chromium', 'chromium-browser', 'google-chrome', 'google-chrome-stable', 'chrome']);
+    $c = array_filter([getenv('WP2CF_CHROME') ?: null, 'chromium', 'chromium-browser', 'google-chrome', 'google-chrome-stable', 'chrome']);
     foreach ($c as $b) { $p = trim((string)shell_exec('command -v ' . escapeshellarg($b) . ' 2>/dev/null')); if ($p !== '') return $p; }
     foreach (glob(getenv('HOME') . '/.cache/ms-playwright/chromium-*/chrome-linux*/chrome') ?: [] as $p) return $p;
     return null;
@@ -26,14 +26,14 @@ function find_chrome(): ?string {
 $chrome = find_chrome();
 $node = trim((string)shell_exec('command -v node 2>/dev/null'));
 $usePlaywright = false;
-if ($node !== '' && !getenv('WP2PHP_NO_PLAYWRIGHT')) {
-    $t = sys_get_temp_dir() . '/wp2php-probe-' . getmypid() . '.json';
+if ($node !== '' && !getenv('WP2CF_NO_PLAYWRIGHT')) {
+    $t = sys_get_temp_dir() . '/wp2cf-probe-' . getmypid() . '.json';
     file_put_contents($t, '[]');
     exec(escapeshellarg($node) . ' ' . escapeshellarg(__DIR__ . '/shot.mjs') . ' ' . escapeshellarg($t) . ' 2>/dev/null', $o, $rc);
     @unlink($t);
     $usePlaywright = $rc === 0;
 }
-if (!$usePlaywright && !$chrome) fail('no browser: install Node + Playwright (cd ~/.claude/skills/wp2cf && npm i playwright && npx playwright install chromium) or set WP2PHP_CHROME=/path/to/chrome', 2);
+if (!$usePlaywright && !$chrome) fail('no browser: install Node + Playwright (cd ~/.claude/skills/wp2cf && npm i playwright && npx playwright install chromium) or set WP2CF_CHROME=/path/to/chrome', 2);
 logmsg('screenshots via ' . ($usePlaywright ? 'Playwright' : "Chrome CLI ($chrome): no scrolling, numbers are a rough guide"));
 
 $survey = read_json($ws['survey']);
@@ -59,7 +59,7 @@ $VIEWPORTS = [['desktop', 1366, null], ['mobile', 390, 'Mozilla/5.0 (iPhone; CPU
 
 function shot(string $chrome, string $url, int $w, int $h, ?string $ua, string $file): bool {
     $cmd = [$chrome, '--headless=new', '--no-sandbox', '--disable-gpu', '--hide-scrollbars', '--force-device-scale-factor=1',
-        "--window-size=$w,$h", '--virtual-time-budget=' . (getenv('WP2PHP_WAIT_MS') ?: '15000'), '--run-all-compositor-stages-before-draw', "--screenshot=$file"];
+        "--window-size=$w,$h", '--virtual-time-budget=' . (getenv('WP2CF_WAIT_MS') ?: '15000'), '--run-all-compositor-stages-before-draw', "--screenshot=$file"];
     if ($ua) $cmd[] = "--user-agent=$ua";
     $cmd[] = $url;
     @unlink($file);
@@ -82,7 +82,7 @@ function content_height(GdImage $im): int {
 function load_png(string $f): ?GdImage { $im = @imagecreatefrompng($f); return $im ?: null; }
 
 // jobs: every (viewport, path) × (old, new)
-$tmp = sys_get_temp_dir() . '/wp2php-compare-' . getmypid();
+$tmp = sys_get_temp_dir() . '/wp2cf-compare-' . getmypid();
 @mkdir($tmp);
 $jobs = [];
 foreach ($VIEWPORTS as [$vp, $w, $ua]) foreach ($paths as $i => $p) {

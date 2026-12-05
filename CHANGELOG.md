@@ -1,14 +1,19 @@
 # Changelog
 
-## 0.1.0
+## 0.1.3
 
-- First release: survey, export (REST + crawl), scaffold, build, verify, visual compare and deploy in PHP 8.4+.
-- `wp2cf` command line entry point (wp = WordPress, cf = Cloudflare) and Claude Code skill.
-
-## 0.1.1
-
-- The command is now `wp2cf` (wp = WordPress, cf = Cloudflare); Composer package `beehexacorp/wp2cf`. The Claude Code skill is still named `wp2php` here.
+- Naming made consistent: command `wp2cf`, package `beehexacorp/wp2cf`, skill `php_wp2cf`.
+- Environment variables are now `WP2CF_*` and the config file is `~/.config/wp2cf/env` (shared with the Node edition). `WP2PHP_*` and `~/.config/wp2php/env` are gone.
+- README and skill text rewritten.
 
 ## 0.1.2
 
-- The Claude Code skill is now `php_wp2cf` (`/php_wp2cf <url>`), matching the repository name and not clashing with the Node skill `wp2cf`. Environment variables (`WP2PHP_*`) and `~/.config/wp2php/env` are unchanged.
+- Claude Code skill renamed to `php_wp2cf`.
+
+## 0.1.1
+
+- Command renamed to `wp2cf`; Composer package `beehexacorp/wp2cf`.
+
+## 0.1.0
+
+- First release: survey, export (REST + crawl), scaffold, build, verify, visual compare and deploy in PHP 8.4+.
