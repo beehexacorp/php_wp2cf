@@ -1,0 +1,133 @@
+---
+name: wp2php
+description: Migrate a public WordPress website to a static site on Cloudflare Workers with the whole pipeline written in PHP (no Astro, no npm packages) - survey, export (REST API + full crawl), keep every old URL, download all media and theme assets, build with a PHP static generator, verify 100% URL coverage, visually diff against the live site, fix, deploy a noindex preview on workers.dev, then go live after the owner approves. Use when the user asks to migrate a WordPress site to Cloudflare or to a static site and wants it done with PHP, or types /wp2php <url>. For the Node/Astro version use wp2cf.
+license: MIT
+compatibility: Needs PHP 8.4+ (ext curl, dom, mbstring; gd for the visual compare), bash and curl. The visual compare uses Node + Playwright (scripts/shot.mjs) when present, else a Chrome/Chromium binary. Deploying needs Node (npx wrangler) and a Cloudflare account.
+metadata:
+  version: "0.1.0"
+  derived-from: wp2cf 0.2.0 (https://github.com/beehexacorp/wp2cf)
+---
+
+# wp2php — WordPress → static site (PHP) → Cloudflare Workers
+
+Same goal and same on-disk format as wp2cf: the old site served statically from Cloudflare, **looking the same and
+keeping every URL**, no WordPress left. Input is only the public URL (no admin login, SSH or database dump).
+Everything up to a preview deploy is automatic; going live (custom domain / DNS) always waits for the site owner's
+explicit OK. Only migrate sites the user owns or is authorised to migrate.
+
+**What is PHP and what is not.** survey, export (crawl, shell detection, assets), scaffold, build (replaces Astro),
+verify and the pixel diff are PHP 8.4+ with no Composer packages (built-in `Dom\HTMLDocument`, curl, GD).
+Two things have no PHP equivalent and stay Node: `wrangler` (the Cloudflare deploy tool, run through `npx`) and the
+screenshot helper `scripts/shot.mjs` (Playwright, because PHP cannot drive a browser). Cloudflare Workers cannot run
+PHP, so the migrated site is static HTML, exactly like wp2cf's.
+
+All scripts are in `scripts/` next to this file (call it `$SKILL`). Library code is in `lib/`.
+
+## How it works (read once)
+
+Each URL of the old site becomes `content/pages/<path>.html`: frontmatter (one `key: <json>` per line: title, dates,
+categories, tags, author, the original SEO `<head>` tags, ids of its theme shell and CSS/JS fragments) + the page's
+main content HTML.
+- **Shell** = theme chrome around the content (header, sidebar, footer). For each template the export diffs 3 pages
+  and takes the lowest common ancestor of the differences as the content root; shells are deduplicated in
+  `content/_data/shells.json`. The page title inside the chrome is the placeholder `<!--WP2CF-TITLE-->`.
+- **Fragments** = every stylesheet, `<style>` and `<script>` of the old pages, deduplicated in
+  `content/_data/fragments.json`. Comment, form, captcha, emoji and stats scripts are dropped (`DROP_SCRIPT` in
+  `export.php`).
+- **Assets** (uploads, theme/plugin CSS/JS/fonts, files referenced by CSS `url()`) are downloaded into `public/` at the
+  **same paths**, so `/wp-content/uploads/...` keeps working. Files > 25 MB (Workers limit) are skipped and listed.
+  An empty (0-byte) response counts as a failed download and is retried; `verify.php` fails on 0-byte assets.
+- `build.php` writes `dist/`: every page (original head fragments + SEO tags + shell + body), `sitemap.xml`,
+  `feed.xml`, `404.html`, and copies `public/` (assets, `_redirects`, `_headers`). `--preview` adds noindex.
+- Bodies stay HTML (not Markdown) on purpose: the original theme CSS styles them, so the site looks the same with no
+  manual theming. The content is plain files: edit `content/pages/*.html`, run `build.php` again.
+- `<noscript>` blocks are swapped for inert placeholders while parsing and restored when writing. PHP's HTML5 parser
+  runs with scripting off, where a `<noscript><img></noscript>` in `<head>` ends the head early and moves later
+  stylesheets into `<body>`; that broke CSS `@layer` order on Bricks sites. Do not remove this when editing `export.php`.
+
+Workspace layout: `<workspace>/{content,public,dist,migration}` + `wrangler.jsonc`; `migration/` holds survey, crawl,
+raw HTML, verify and compare results.
+
+## Steps
+
+1. **Run the pipeline.** By default a run is a **sample**: only 3 pages (homepage, one content page, one listing page)
+   exported, built, compared and **deployed as a preview**. Links to pages that were not migrated point to the live
+   site. Use it to show the owner the result before migrating everything:
+   ```bash
+   bash $SKILL/scripts/run.sh <url> [workspace]           # sample: 3 pages + preview deploy
+   bash $SKILL/scripts/run.sh <url> [workspace] --full    # the whole site
+   ```
+   Config (optional) `~/.config/wp2php/env`: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `WP2PHP_PREVIEW_ZONE`
+   (preview at `https://<site-slug>.<zone>`), `WP2PHP_WORKSPACE` (default `$PWD/wp2php-sites`), `WP2PHP_NO_DEPLOY=1`,
+   `WP2PHP_NO_COMPARE=1`, `WP2PHP_CHROME` (Chrome binary for the CLI fallback), `WP2PHP_NO_PLAYWRIGHT=1`.
+   Full runs: sites with > 5000 URLs need `--max-pages 20000`; be gentle with small hosts: `--concurrency 2`.
+   After template fixes, rerun the export without crawling and rebuild:
+   `php $SKILL/scripts/export.php --out <ws> --no-crawl && php $SKILL/scripts/build.php --out <ws>`
+   (reuses `migration/raw/`; keeps sample/full mode if you pass `--sample` again).
+   Read the JSON summary (it includes `preview`). Stop and tell the user if the site is not WordPress or the homepage
+   fails. For a sample run, do steps 3 and 6 (visual check, short report with the preview URL) and stop; steps 2, 4,
+   5, 7 are for `--full`.
+2. **Coverage must be 100%.** `migration/verify.json` → `missingOld` = old URLs that would 404 or show the wrong
+   content (old `?query` URLs count too). `crawlTruncated` > 0 = the crawl hit `--max-pages`: rerun higher.
+   `queryLinks` = links like `?query-9-page=2` / `?paged=2` that a static host would answer with the base page.
+   Content query strings (`query-N-page`, `paged`, `page_id`, `p`, `cat`, …) are crawled and exported as static pages
+   (`/blogs/?query-9-page=2` → `/blogs/query-9-page/2/`, links rewritten, the old URL redirects via a small script on
+   the base page). Usual remaining causes: pages reachable only via JS (load-more / infinite scroll via admin-ajax) or
+   forms. Fix (enqueue them, or add a redirect), rebuild, rerun `php $SKILL/scripts/verify.php --out <ws>`.
+   For each `brokenInternal` target, check the old site (`curl -sI <origin><path>`): links that were already broken
+   there are fine — list them in the report. `emptyFiles` must be empty.
+   **100% is not proof the crawl was complete** — it only covers URLs the crawler found. On every new site, check
+   against the live WordPress before calling a full run done: REST counts (`survey.json` → `counts`) vs exported kinds
+   (`export.json` → `kinds`); every listing (blog, category, archive) reaches its last page and lists every post; all
+   sitemaps (`survey.json` → `sitemap.sources`). Put the result in the report.
+3. **Visual check — look at the images yourself.** `migration/compare/report.json` (worst first) and the PNGs
+   (old | new | red diff). Target: average < 2% and no page > 10%, desktop and mobile. The summary says whether
+   screenshots came from Playwright (scrolls, so lazy images load: trustworthy) or the Chrome CLI (cannot scroll:
+   a rough guide, expect false diffs on lazy-loaded pages). Typical fixes:
+   - missing JS behaviour (menu toggle, slider, embeds) → a script was dropped by `DROP_SCRIPT`; relax it, re-export
+     with `--no-crawl`;
+   - layout differences on one template only → that template's shell (see `sample` in `shells.json`);
+   - a broken image or a few pixels of offset → a 0-byte or missing asset (`migration/assets.json`, `emptyFiles`);
+   - missing fonts/icons → asset not downloaded or a blocked external CDN.
+   Rebuild, rerun `compare.php --out <ws> --target http://127.0.0.1:<port>` (serve `dist/` with
+   `php -S 127.0.0.1:<port> -t <ws>/dist`; it ignores `_redirects`, fine for comparing). Ignore cookie banners,
+   rotating widgets, live counters.
+4. **Things a static site cannot do** — handle each one, never drop silently:
+   - forms (`pagesWithForms`, elements marked `data-wp2cf-form`): propose a replacement (a Worker endpoint that
+     emails/forwards submissions, or a form service); site search (`?s=`) → client-side search or remove; comments →
+     existing ones stay as static HTML, new comments are off;
+   - WooCommerce cart/checkout, memberships, logins → cannot be migrated; tell the user before going further;
+   - files > 25 MB (`assetsLeftOnOrigin`) → an R2 bucket + redirect, or another host;
+   - `?p=123` / `?page_id=` shortlinks are not covered by `_redirects` (path-only matching).
+   Ask the user only for real choices (e.g. where form submissions should go); decide the rest.
+5. **Preview deploy** (safe: noindex; `run.sh` already does it unless `WP2PHP_NO_DEPLOY=1`):
+   ```bash
+   bash $SKILL/scripts/deploy.sh <workspace> preview
+   ```
+   → `https://<site-slug>.<WP2PHP_PREVIEW_ZONE>` if set (wrangler refuses if that hostname already has a DNS record —
+   never delete records to make room), plus `https://<name>-preview.<account-subdomain>.workers.dev`. Auth:
+   `CLOUDFLARE_API_TOKEN` (Workers Scripts Edit; plus `CLOUDFLARE_ACCOUNT_ID` if the token sees several accounts) or
+   `npx wrangler login`. Rerun `compare.php` against the preview URL once.
+6. **Report** — write `migration/report.md` in the user's language: pages migrated by kind, coverage, visual diff
+   numbers and worst pages, what cannot work statically and what was done about it, links already broken on the old
+   site, the preview URL, the go-live checklist below. Show the user the preview URL and a short summary.
+7. **Go live — only after the owner explicitly says so** (it changes the live site):
+   - the domain's zone must be in the Cloudflare account; add `{ "pattern": "<domain>", "custom_domain": true }`
+     (and `www.<domain>`) to `routes` in `wrangler.jsonc`, then `bash $SKILL/scripts/deploy.sh <ws> production`;
+   - before: lower the DNS TTL; keep the old hosting running ≥ 7 days for rollback;
+   - after: `curl -sI` a sample of old URLs, submit `/sitemap.xml` in Google Search Console, re-test forms.
+
+## Limits
+
+- Pages are found through links, sitemaps and the REST API; orphan pages with none of these are missed.
+- Listing pages (blog home, category, tag, author, pagination) are snapshots. New posts added later need a listing
+  generator (posts are in `content/pages/*` with `kind: "post"` and dates).
+- Subdirectory installs (example.com/blog/) export fine, but serving under a sub-path needs a Worker route like
+  `example.com/blog/*` instead of a custom domain.
+- If the REST API is blocked, only the crawl is used (less metadata: no dates/categories in frontmatter).
+- Verified on one Bricks/WooCommerce site (otimo.vn). Sample: 100% coverage, 0% visual diff. Full run: 209 pages (111 posts,
+  31 pages; 1 REST item was not crawled and not looked into), 100% coverage, 3,635 assets, average visual diff under 2%; every
+  remaining broken link also 404s on the old site; 3 PDFs over 25 MB stay on the origin. One low-traffic page
+  (`/no-access/`, a Download Monitor gate page) still differs by 8-14%: the new page repeats
+  the site template; cause not diagnosed. It has not had the breadth of testing wp2cf has (wp2cf's `tests/mock-wp.mjs` Query Loop cases are not
+  ported): check query-string pagination and forms by hand on a new kind of site.
