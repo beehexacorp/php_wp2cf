@@ -7,4 +7,8 @@
 
 ## 0.1.1
 
-- The command is now `wp2cf` (wp = WordPress, cf = Cloudflare); Composer package `beehexacorp/wp2cf`. The Claude Code skill keeps the name `wp2php` so it does not clash with the Node skill `wp2cf`.
+- The command is now `wp2cf` (wp = WordPress, cf = Cloudflare); Composer package `beehexacorp/wp2cf`. The Claude Code skill is still named `wp2php` here.
+
+## 0.1.2
+
+- The Claude Code skill is now `php_wp2cf` (`/php_wp2cf <url>`), matching the repository name and not clashing with the Node skill `wp2cf`. Environment variables (`WP2PHP_*`) and `~/.config/wp2php/env` are unchanged.

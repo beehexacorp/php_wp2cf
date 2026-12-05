@@ -1,14 +1,14 @@
 ---
-name: wp2php
-description: Migrate a public WordPress website to a static site on Cloudflare Workers with the whole pipeline written in PHP (no Astro, no npm packages) - survey, export (REST API + full crawl), keep every old URL, download all media and theme assets, build with a PHP static generator, verify 100% URL coverage, visually diff against the live site, fix, deploy a noindex preview on workers.dev, then go live after the owner approves. Use when the user asks to migrate a WordPress site to Cloudflare or to a static site and wants it done with PHP, or types /wp2php <url>. For the Node/Astro version use wp2cf.
+name: php_wp2cf
+description: Migrate a public WordPress website to a static site on Cloudflare Workers with the whole pipeline written in PHP (no Astro, no npm packages) - survey, export (REST API + full crawl), keep every old URL, download all media and theme assets, build with a PHP static generator, verify 100% URL coverage, visually diff against the live site, fix, deploy a noindex preview on workers.dev, then go live after the owner approves. Use when the user asks to migrate a WordPress site to Cloudflare or to a static site and wants it done with PHP, or types /php_wp2cf <url>. For the Node/Astro version use wp2cf.
 license: MIT
 compatibility: Needs PHP 8.4+ (ext curl, dom, mbstring; gd for the visual compare), bash and curl. The visual compare uses Node + Playwright (scripts/shot.mjs) when present, else a Chrome/Chromium binary. Deploying needs Node (npx wrangler) and a Cloudflare account.
 metadata:
-  version: "0.1.1"
+  version: "0.1.2"
   derived-from: wp2cf 0.2.0 (Node/Astro version)
 ---
 
-# wp2php — WordPress → static site (PHP) → Cloudflare Workers
+# php_wp2cf — WordPress → static site (PHP) → Cloudflare Workers
 
 Goal: the old site served statically from Cloudflare, **looking the same and
 keeping every URL**, no WordPress left. Input is only the public URL (no admin login, SSH or database dump).

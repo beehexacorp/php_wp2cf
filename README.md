@@ -4,9 +4,9 @@
 
 You give it a URL. It keeps **every old URL**, downloads all media and theme assets, rebuilds the pages as plain HTML that the original theme CSS still styles, checks 100% URL coverage, diffs the result against the live site pixel by pixel, and deploys a **noindex preview**. Going live is a manual, deliberate step.
 
-It also ships as a [Claude Code](https://claude.com/claude-code) skill (skill name `wp2php`, to avoid clashing with the Node skill `wp2cf`: `/wp2php <url>`), so an AI agent can run and supervise the migration.
+It also ships as a [Claude Code](https://claude.com/claude-code) skill (skill name `php_wp2cf`, to avoid clashing with the Node skill `wp2cf`: `/php_wp2cf <url>`), so an AI agent can run and supervise the migration.
 
-> Status: early (0.1.1). Verified end to end on one Bricks/WooCommerce site (209 pages, 3,635 assets, 100% URL coverage, average visual diff under 2%). There are no automated tests yet. Expect rough edges on other themes. Issues and pull requests are welcome.
+> Status: early (0.1.2). Verified end to end on one Bricks/WooCommerce site (209 pages, 3,635 assets, 100% URL coverage, average visual diff under 2%). There are no automated tests yet. Expect rough edges on other themes. Issues and pull requests are welcome.
 
 ## Why
 
@@ -56,10 +56,10 @@ php php_wp2cf/bin/wp2cf help
 As a Claude Code skill:
 
 ```bash
-ln -s "$PWD/php_wp2cf/skills/wp2php" ~/.claude/skills/wp2php
+ln -s "$PWD/php_wp2cf/skills/php_wp2cf" ~/.claude/skills/php_wp2cf
 ```
 
-then type `/wp2php https://example.com` in Claude Code. The agent instructions are in [`skills/wp2php/SKILL.md`](skills/wp2php/SKILL.md).
+then type `/php_wp2cf https://example.com` in Claude Code. The agent instructions are in [`skills/php_wp2cf/SKILL.md`](skills/php_wp2cf/SKILL.md).
 
 ## Quick start
 

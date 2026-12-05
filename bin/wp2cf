@@ -1,9 +1,9 @@
 #!/usr/bin/env php
 <?php
-// wp2cf command line entry point: dispatches to skills/wp2php/scripts/*.
+// wp2cf command line entry point: dispatches to skills/php_wp2cf/scripts/*.
 declare(strict_types=1);
 
-$scripts = dirname(__DIR__) . '/skills/wp2php/scripts';
+$scripts = dirname(__DIR__) . '/skills/php_wp2cf/scripts';
 $php = [
     'survey' => 'survey.php', 'export' => 'export.php', 'scaffold' => 'scaffold.php', 'build' => 'build.php',
     'verify' => 'verify.php', 'compare' => 'compare.php', 'summary' => 'summary.php',
