@@ -1,0 +1,41 @@
+#!/usr/bin/env php
+<?php
+// wp2php command line entry point: dispatches to skills/wp2php/scripts/*.
+declare(strict_types=1);
+
+$scripts = dirname(__DIR__) . '/skills/wp2php/scripts';
+$php = [
+    'survey' => 'survey.php', 'export' => 'export.php', 'scaffold' => 'scaffold.php', 'build' => 'build.php',
+    'verify' => 'verify.php', 'compare' => 'compare.php', 'summary' => 'summary.php',
+];
+$sh = ['migrate' => 'run.sh', 'deploy' => 'deploy.sh'];
+
+$argv = $_SERVER['argv'];
+array_shift($argv);
+$cmd = array_shift($argv) ?? 'help';
+
+if (isset($php[$cmd])) {
+    $parts = [PHP_BINARY, $scripts . '/' . $php[$cmd]];
+} elseif (isset($sh[$cmd])) {
+    $parts = ['bash', $scripts . '/' . $sh[$cmd]];
+} else {
+    fwrite(STDERR, <<<TXT
+    wp2php: migrate a public WordPress site to a static site on Cloudflare Workers
+
+    Usage: wp2php <command> [args]
+      migrate <url> [workspace] [--full]   whole pipeline (sample of 3 pages unless --full)
+      survey <url> --out <ws>              inspect the site
+      export --out <ws>                    REST + crawl, download assets
+      scaffold --out <ws>                  wrangler.jsonc, _redirects, _headers
+      build --out <ws> [--preview]         write dist/
+      verify --out <ws>                    URL coverage, broken links
+      compare --out <ws> --target <url>    visual diff old vs new
+      deploy <ws> preview|production       deploy with wrangler
+      summary <ws>                         JSON summary of a run
+
+    TXT);
+    exit($cmd === 'help' ? 0 : 2);
+}
+$line = implode(' ', array_map('escapeshellarg', array_merge($parts, $argv)));
+passthru($line, $code);
+exit($code);

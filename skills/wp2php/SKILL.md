@@ -5,12 +5,12 @@ license: MIT
 compatibility: Needs PHP 8.4+ (ext curl, dom, mbstring; gd for the visual compare), bash and curl. The visual compare uses Node + Playwright (scripts/shot.mjs) when present, else a Chrome/Chromium binary. Deploying needs Node (npx wrangler) and a Cloudflare account.
 metadata:
   version: "0.1.0"
-  derived-from: wp2cf 0.2.0 (https://github.com/beehexacorp/wp2cf)
+  derived-from: wp2cf 0.2.0 (Node/Astro version)
 ---
 
 # wp2php — WordPress → static site (PHP) → Cloudflare Workers
 
-Same goal and same on-disk format as wp2cf: the old site served statically from Cloudflare, **looking the same and
+Goal: the old site served statically from Cloudflare, **looking the same and
 keeping every URL**, no WordPress left. Input is only the public URL (no admin login, SSH or database dump).
 Everything up to a preview deploy is automatic; going live (custom domain / DNS) always waits for the site owner's
 explicit OK. Only migrate sites the user owns or is authorised to migrate.
@@ -129,5 +129,4 @@ raw HTML, verify and compare results.
   31 pages; 1 REST item was not crawled and not looked into), 100% coverage, 3,635 assets, average visual diff under 2%; every
   remaining broken link also 404s on the old site; 3 PDFs over 25 MB stay on the origin. One low-traffic page
   (`/no-access/`, a Download Monitor gate page) still differs by 8-14%: the new page repeats
-  the site template; cause not diagnosed. It has not had the breadth of testing wp2cf has (wp2cf's `tests/mock-wp.mjs` Query Loop cases are not
-  ported): check query-string pagination and forms by hand on a new kind of site.
+  the site template; cause not diagnosed. It has had little testing so far (no automated tests, Query Loop pagination cases untested): check query-string pagination and forms by hand on a new kind of site.
