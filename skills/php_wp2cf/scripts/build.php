@@ -40,7 +40,8 @@ $frag = fn(?array $ids) => implode("\n", array_map(fn($id) => $fragments[$id] ??
 $attr = fn(string $s) => str_replace(['&', '"', '<', '>'], ['&amp;', '&quot;', '&lt;', '&gt;'], $s);
 
 function render(array $it, array $site, array $shells, array $defaultShell, callable $frag, callable $attr, bool $preview): string {
-    $shell = (!empty($it['shell']) && isset($shells[$it['shell']])) ? $shells[$it['shell']] : $defaultShell;
+    $shell = !empty($it['fullBody']) ? ['before' => '', 'after' => '']
+        : ((!empty($it['shell']) && isset($shells[$it['shell']])) ? $shells[$it['shell']] : $defaultShell);
     $title = esc_html($it['title'] ?? '');
     $fill = fn(string $h) => str_replace('<!--WP2CF-TITLE-->', $title, mark_current($h, $it['permalink']));
     $html = $fill($shell['before']) . $it['body'] . $fill($shell['after']);

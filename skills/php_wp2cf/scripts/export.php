@@ -458,6 +458,7 @@ foreach ($pages as $p => $c) {
         'lang' => $c['lang'],
         'bodyClass' => $c['bodyClass'],
         'shell' => $c['shellId'],
+        'fullBody' => $c['shellId'] === null ? true : null, // whole <body> exported (theme chrome included): build adds no shell
         'head' => $c['head'], 'foot' => $c['foot'],
         'seo' => $c['seo'] ?: null, // raw: absolute URLs stay valid after DNS cutover
     ];
