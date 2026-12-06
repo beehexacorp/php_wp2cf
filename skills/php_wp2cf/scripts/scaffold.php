@@ -8,6 +8,7 @@ $a = cli_args();
 if (empty($a['out'])) fail('usage: scaffold.php --out <dir>', 2);
 $ws = workspace(realpath($a['out']) ?: $a['out']);
 $survey = read_json($ws['survey']) ?? fail('run survey.php first');
+if (($survey['isWordPress'] ?? true) === false) fail("not a WordPress site (see {$ws['survey']}) — wp2cf only migrates WordPress", 3);
 $index = read_json($ws['root'] . '/migration/index.json', []);
 $redirects = read_json($ws['root'] . '/migration/redirects.json', []);
 $host = preg_replace('/^www\./', '', parse_url($survey['origin'], PHP_URL_HOST));

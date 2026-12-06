@@ -35,7 +35,7 @@ if (isset($php[$cmd])) {
 
     Usage: wp2cf <command> [args]
       migrate <url> [workspace] [--full]   whole pipeline (sample of 3 pages unless --full)
-      survey <url> --out <ws>              inspect the site
+      survey <url> --out <ws>              WordPress check + inspect the site (exit 3: not WordPress)
       export --out <ws>                    REST + crawl, download assets
       scaffold --out <ws>                  wrangler.jsonc, _redirects, _headers
       build --out <ws> [--preview]         write dist/

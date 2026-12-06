@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- WordPress check before any migration: `survey` decides from the homepage and REST API whether the site is WordPress
+  (1 strong or 2 medium signals). A non-WordPress site gets a report (signals found, other platform markers, server)
+  in the terminal and in `migration/survey.json` → `wordpressCheck`, and `migrate`/`survey` exit with code 3; nothing
+  is exported. `export` and `scaffold` refuse a workspace whose survey says it is not WordPress.
+- Fixes for #3–#15 (path traversal, lost wrangler routes, silent write failures and more), see PR #16.
+
 ## 0.1.3
 
 - Naming made consistent: command `wp2cf`, package `beehexacorp/wp2cf`, skill `php_wp2cf`.
