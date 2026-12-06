@@ -40,7 +40,8 @@ $frag = fn(?array $ids) => implode("\n", array_map(fn($id) => $fragments[$id] ??
 $attr = fn(string $s) => str_replace(['&', '"', '<', '>'], ['&amp;', '&quot;', '&lt;', '&gt;'], $s);
 
 function render(array $it, array $site, array $shells, array $defaultShell, callable $frag, callable $attr, bool $preview): string {
-    $shell = (!empty($it['shell']) && isset($shells[$it['shell']])) ? $shells[$it['shell']] : $defaultShell;
+    $shell = !empty($it['fullBody']) ? ['before' => '', 'after' => '']
+        : ((!empty($it['shell']) && isset($shells[$it['shell']])) ? $shells[$it['shell']] : $defaultShell);
     $title = esc_html($it['title'] ?? '');
     $fill = fn(string $h) => str_replace('<!--WP2CF-TITLE-->', $title, mark_current($h, $it['permalink']));
     $html = $fill($shell['before']) . $it['body'] . $fill($shell['after']);
@@ -96,6 +97,6 @@ $entries = array_map(function ($p) use ($absUrl) {
 }, array_slice($posts, 0, 20));
 write_file($dist . '/feed.xml', "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rss version=\"2.0\"><channel><title>" . esc_html($site['name']) . '</title><link>' . esc_html(rtrim($site['origin'], '/') . $site['basePath']) . '</link><description>' . esc_html($site['description'] ?? '') . "</description>\n" . implode("\n", $entries) . "\n</channel></rss>\n");
 
-if ($preview) file_put_contents($dist . '/_headers', "\n/*\n  X-Robots-Tag: noindex, nofollow\n", FILE_APPEND);
+if ($preview && @file_put_contents($dist . '/_headers', "\n/*\n  X-Robots-Tag: noindex, nofollow\n", FILE_APPEND) === false) fail("cannot write $dist/_headers (preview noindex header)");
 logmsg('built ' . count($items) . ' pages → ' . $dist . ($preview ? ' (preview, noindex)' : ''));
 echo json_encode(['pages' => count($items), 'dist' => $dist, 'preview' => $preview]), "\n";

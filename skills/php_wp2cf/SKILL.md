@@ -66,8 +66,11 @@ raw HTML, verify and compare results.
    After template fixes, rerun the export without crawling and rebuild:
    `php $SKILL/scripts/export.php --out <ws> --no-crawl && php $SKILL/scripts/build.php --out <ws>`
    (reuses `migration/raw/`; keeps sample/full mode if you pass `--sample` again).
-   Read the JSON summary (it includes `preview`). Stop and tell the user if the site is not WordPress or the homepage
-   fails. For a sample run, do steps 3 and 6 (visual check, short report with the preview URL) and stop; steps 2, 4,
+   Read the JSON summary (it includes `preview`). The survey checks first that the site is WordPress (at least one
+   strong signal: REST `wp/v2`, generator meta, `api.w.org` link; or two medium ones: `/wp-content/`, `/wp-includes/`
+   on the same site, xmlrpc/pingback, WP emoji/block scripts). If not, `run.sh` prints the report and **exits 3**
+   with nothing migrated (`migration/survey.json` → `wordpressCheck`): give the user that report and stop. Also stop
+   if the homepage fails. For a sample run, do steps 3 and 6 (visual check, short report with the preview URL) and stop; steps 2, 4,
    5, 7 are for `--full`.
 2. **Coverage must be 100%.** `migration/verify.json` → `missingOld` = old URLs that would 404 or show the wrong
    content (old `?query` URLs count too). `crawlTruncated` > 0 = the crawl hit `--max-pages`: rerun higher.
@@ -127,7 +130,7 @@ raw HTML, verify and compare results.
 - Subdirectory installs (example.com/blog/) export fine, but serving under a sub-path needs a Worker route like
   `example.com/blog/*` instead of a custom domain.
 - If the REST API is blocked, only the crawl is used (less metadata: no dates/categories in frontmatter).
-- Verified on one Bricks/WooCommerce site (otimo.vn). Sample: 100% coverage, 0% visual diff. Full run: 209 pages (111 posts,
+- Verified on one Bricks/WooCommerce site. Sample: 100% coverage, 0% visual diff. Full run: 209 pages (111 posts,
   31 pages; 1 REST item was not crawled and not looked into), 100% coverage, 3,635 assets, average visual diff under 2%; every
   remaining broken link also 404s on the old site; 3 PDFs over 25 MB stay on the origin. One low-traffic page
   (`/no-access/`, a Download Monitor gate page) still differs by 8-14%: the new page repeats

@@ -15,7 +15,15 @@ ini_set('memory_limit', '2G');
 $a = cli_args();
 $ws = workspace(realpath($a['out'] ?? '.') ?: '.');
 if (empty($a['target'])) fail('usage: compare.php --out <dir> --target <url>', 2);
-if (!extension_loaded('gd')) fail('ext-gd is required for compare.php', 2);
+$outDir = $ws['root'] . '/migration/compare';
+// No way to take or diff screenshots: still write report.json (one "skipped" row with the reason), so the run's
+// summary says why there is no visual check instead of silently showing nothing
+$skip = function (string $reason, string $fix) use ($outDir): never {
+    rrmdir($outDir);
+    write_json($outDir . '/report.json', [['skipped' => true, 'reason' => $reason, 'fix' => $fix]]);
+    fail("compare skipped: $reason. $fix", 2);
+};
+if (!extension_loaded('gd')) $skip('PHP extension gd is not loaded (needed for the pixel diff)', 'Install it, e.g. apt install php' . PHP_MAJOR_VERSION . '.' . PHP_MINOR_VERSION . '-gd');
 
 function find_chrome(): ?string {
     $c = array_filter([getenv('WP2CF_CHROME') ?: null, 'chromium', 'chromium-browser', 'google-chrome', 'google-chrome-stable', 'chrome']);
@@ -33,12 +41,15 @@ if ($node !== '' && !getenv('WP2CF_NO_PLAYWRIGHT')) {
     @unlink($t);
     $usePlaywright = $rc === 0;
 }
-if (!$usePlaywright && !$chrome) fail('no browser: install Node + Playwright (cd ~/.claude/skills/wp2cf && npm i playwright && npx playwright install chromium) or set WP2CF_CHROME=/path/to/chrome', 2);
+if (!$usePlaywright && !$chrome) $skip(
+    $node === '' ? 'no browser: Node is not installed (Playwright) and no Chrome/Chromium binary was found'
+        : (getenv('WP2CF_NO_PLAYWRIGHT') ? 'no browser: WP2CF_NO_PLAYWRIGHT is set and no Chrome/Chromium binary was found'
+        : 'no browser: Playwright is not installed for Node and no Chrome/Chromium binary was found'),
+    'Install Playwright (npm i -g playwright && npx playwright install chromium) or a Chrome/Chromium binary, or set WP2CF_CHROME=/path/to/chrome');
 logmsg('screenshots via ' . ($usePlaywright ? 'Playwright' : "Chrome CLI ($chrome): no scrolling, numbers are a rough guide"));
 
 $survey = read_json($ws['survey']);
 $index = read_json($ws['root'] . '/migration/index.json', []);
-$outDir = $ws['root'] . '/migration/compare';
 rrmdir($outDir);
 @mkdir($outDir, 0777, true);
 $H = (int)($a['height'] ?? 3000);
@@ -85,9 +96,15 @@ function load_png(string $f): ?GdImage { $im = @imagecreatefrompng($f); return $
 $tmp = sys_get_temp_dir() . '/wp2cf-compare-' . getmypid();
 @mkdir($tmp);
 $jobs = [];
+// query pages were exported under a static path (/blog/?paged=2 → /blog/page/2/): screenshot the old site at its
+// original URL (crawl.json queries: static path → old URL)
+$oldUrlOf = read_json($ws['root'] . '/migration/crawl.json', [])['queries'] ?? [];
+$encPath = fn(string $p) => implode('/', array_map('rawurlencode', explode('/', $p)));
 foreach ($VIEWPORTS as [$vp, $w, $ua]) foreach ($paths as $i => $p) {
-    $enc = implode('/', array_map('rawurlencode', explode('/', $p)));
-    $jobs[] = ['vp' => $vp, 'path' => $p, 'width' => $w, 'ua' => $ua, 'url' => rtrim($survey['origin'], '/') . $enc, 'out' => "$tmp/" . count($jobs) . '-old.png', 'which' => 'old'];
+    $enc = $encPath($p);
+    $old = $oldUrlOf[$p] ?? null;
+    $oldEnc = $old === null ? $enc : $encPath(explode('?', $old, 2)[0]) . (str_contains($old, '?') ? '?' . explode('?', $old, 2)[1] : '');
+    $jobs[] = ['vp' => $vp, 'path' => $p, 'width' => $w, 'ua' => $ua, 'url' => rtrim($survey['origin'], '/') . $oldEnc, 'out' => "$tmp/" . count($jobs) . '-old.png', 'which' => 'old'];
     $jobs[] = ['vp' => $vp, 'path' => $p, 'width' => $w, 'ua' => $ua, 'url' => rtrim((string)$a['target'], '/') . $enc, 'out' => "$tmp/" . count($jobs) . '-new.png', 'which' => 'new'];
 }
 $done = [];

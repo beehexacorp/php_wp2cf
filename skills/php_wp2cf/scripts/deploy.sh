@@ -7,16 +7,16 @@
 set -euo pipefail
 [ -f "${WP2CF_CONFIG:-$HOME/.config/wp2cf/env}" ] && set -a && . "${WP2CF_CONFIG:-$HOME/.config/wp2cf/env}" && set +a
 WS="${1:?workspace}"; TARGET="${2:?preview|production}"; shift 2
+case "$TARGET" in preview|production) ;; *) echo "target must be preview or production (got: $TARGET)"; exit 2 ;; esac
 B="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$WS"
 php "$B/scaffold.php" --out . > migration/scaffold.json   # refresh wrangler.jsonc (preview domain from config)
 if [ "$TARGET" = preview ]; then php "$B/build.php" --out . --preview > /dev/null; else php "$B/build.php" --out . > /dev/null; fi
-php "$B/verify.php" --out . > /dev/null || { echo "verify failed — fix before deploying (see migration/verify.json)"; exit 1; }
+STRICT=(); [ "$TARGET" = production ] && STRICT=(--strict-links)  # broken internal links block production only
+php "$B/verify.php" --out . ${STRICT[@]+"${STRICT[@]}"} > /dev/null || { echo "verify failed — fix before deploying (see migration/verify.json)"; exit 1; }
 export NODE_OPTIONS="${NODE_OPTIONS:-} --dns-result-order=ipv4first"
 if [ "$TARGET" = preview ]; then
   npx --yes wrangler@4 deploy --env preview "$@"
-elif [ "$TARGET" = production ]; then
-  npx --yes wrangler@4 deploy --env="" "$@"
 else
-  echo "target must be preview or production"; exit 2
+  npx --yes wrangler@4 deploy --env="" "$@"
 fi

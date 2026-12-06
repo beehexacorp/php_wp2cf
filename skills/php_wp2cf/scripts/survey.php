@@ -7,6 +7,7 @@ require __DIR__ . '/../lib/util.php';
 $a = cli_args();
 $input = $a['_'][0] ?? null;
 if (!$input || empty($a['out'])) fail('usage: survey.php <url> --out <dir>', 2);
+// exit codes: 0 = WordPress, surveyed · 3 = not WordPress (report printed, nothing else done) · 1 = homepage unreachable
 $ws = workspace($a['out']);
 
 $home = http_get(str_starts_with($input, 'http') ? $input : "https://$input", ['tries' => 2]);
@@ -23,6 +24,68 @@ $rest = null; $restRoot = null;
 foreach (array_filter([$apiLink, "$origin/wp-json/", "$origin/?rest_route=/"]) as $c) {
     try { [$d] = http_json($c); if (is_array($d) && isset($d['namespaces'])) { $rest = $c; $restRoot = $d; break; } } catch (Throwable) {}
 }
+
+// ---------- Is this WordPress? Checked before anything else; a non-WordPress site stops here ----------
+$wpCheck = (function () use ($home, $html, $doc, $origin, $hosts, $rest, $restRoot, $apiLink): array {
+    $h = $home['headers'];
+    $gen = (string)(qs($doc, 'meta[name=generator]')?->getAttribute('content') ?? '');
+    $sameSite = function (string $re) use ($html, $origin, $hosts): bool { // asset paths on this site (not hotlinked)
+        preg_match_all('#(?:src|href)=["\']([^"\']*' . $re . '[^"\']*)["\']#i', $html, $m);
+        foreach ($m[1] as $u) if (site_path($u, $origin, $hosts) !== null) return true;
+        return false;
+    };
+    $signals = [
+        // strong: any one of these is enough
+        ['WordPress REST API (wp/v2) answers', 'strong', $rest !== null && in_array('wp/v2', $restRoot['namespaces'] ?? [], true)],
+        ['<meta name="generator"> says WordPress', 'strong', (bool)preg_match('/^WordPress\b/i', $gen)],
+        ['REST discovery link (rel="https://api.w.org/") in HTML or Link header', 'strong', $apiLink !== null || str_contains($h['link'] ?? '', 'api.w.org')],
+        // medium: two are needed
+        ['/wp-content/ assets served from this site', 'medium', $sameSite('/wp-content/')],
+        ['/wp-includes/ assets served from this site', 'medium', $sameSite('/wp-includes/')],
+        ['RSD / xmlrpc.php link or X-Pingback header', 'medium', (bool)preg_match('#xmlrpc\.php#i', $html) || isset($h['x-pingback'])],
+        ['WordPress emoji / block library scripts', 'medium', (bool)preg_match('#wp-emoji-release|wp-block-library|wpemojiSettings#', $html)],
+    ];
+    $strong = array_filter($signals, fn($s) => $s[1] === 'strong' && $s[2]);
+    $medium = array_filter($signals, fn($s) => $s[1] === 'medium' && $s[2]);
+    $isWp = $strong || count($medium) >= 2;
+    // what else it may be (markers only, for the report)
+    $hints = [];
+    foreach ([
+        'Shopify' => '#cdn\.shopify\.com|Shopify\.theme#', 'Wix' => '#static\.wixstatic\.com|wix-code#', 'Squarespace' => '#static1\.squarespace\.com|Squarespace#',
+        'Webflow' => '#data-wf-site|webflow\.js|assets\.website-files\.com#', 'Drupal' => '#/sites/default/files/|Drupal\.settings|drupal\.js#',
+        'Joomla' => '#/media/jui/|/media/system/js/|content="Joomla#', 'Ghost' => '#ghost-(?:url|portal)|content="Ghost#', 'Next.js' => '#__NEXT_DATA__|/_next/static/#',
+        'Nuxt' => '#__NUXT__|/_nuxt/#', 'Gatsby' => '#___gatsby#', 'Astro' => '#/_astro/#', 'Hugo' => '#content="Hugo#', 'Jekyll' => '#content="Jekyll#',
+        'Magento' => '#/static/version\d+/frontend/|mage/cookies|"Magento_\w+/js/#', 'PrestaShop' => '#var prestashop\b|/modules/ps_\w+/#', 'HubSpot CMS' => '#/_hcms/|hubspotusercontent|hs-sites\.com#', 'Framer' => '#framerusercontent\.com#',
+    ] as $name => $re) if (preg_match($re, $html)) $hints[] = $name;
+    if ($gen !== '' && !preg_match('/^WordPress\b/i', $gen)) array_unshift($hints, "generator: $gen");
+    return [
+        'isWordPress' => $isWp,
+        'rule' => 'WordPress if at least 1 strong signal or 2 medium signals',
+        'signals' => array_map(fn($s) => ['signal' => $s[0], 'weight' => $s[1], 'found' => $s[2]], $signals),
+        'otherPlatformHints' => array_values(array_unique($hints)),
+        'server' => $h['server'] ?? null, 'poweredBy' => $h['x-powered-by'] ?? null,
+        'finalUrl' => $home['url'], 'status' => $home['status'],
+    ];
+})();
+if ($wpCheck['isWordPress']) logmsg('WordPress detected: ' . implode('; ', array_column(array_filter($wpCheck['signals'], fn($s) => $s['found']), 'signal')));
+else {
+    write_json($ws['survey'], ['input' => $input, 'homeUrl' => $home['url'], 'origin' => $origin, 'surveyedAt' => gmdate('c'), 'isWordPress' => false, 'wordpressCheck' => $wpCheck]);
+    $line = fn($s) => sprintf('  [%s] %-6s %s', $s['found'] ? 'x' : ' ', $s['weight'], $s['signal']);
+    fwrite(STDERR, implode("\n", [
+        '', "wp2cf: $origin is NOT a WordPress site — nothing was migrated.", '',
+        "  URL checked : {$home['url']} (HTTP {$home['status']})",
+        '  Rule        : ' . $wpCheck['rule'], '  Signals     :',
+        ...array_map($line, $wpCheck['signals']),
+        '  Looks like  : ' . ($wpCheck['otherPlatformHints'] ? implode(', ', $wpCheck['otherPlatformHints']) : 'no known platform marker'),
+        '  Server      : ' . ($wpCheck['server'] ?? '-') . ($wpCheck['poweredBy'] ? " / {$wpCheck['poweredBy']}" : ''),
+        "  Report      : {$ws['survey']}", '',
+        'wp2cf only migrates WordPress sites. If this is WordPress behind a proxy or with these markers removed,',
+        'check that the homepage HTML or /wp-json/ is reachable without login.', '',
+    ]) . "\n");
+    echo json_encode(['isWordPress' => false, 'wordpressCheck' => $wpCheck], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES), "\n";
+    exit(3);
+}
+
 $restUrl = function (string $route, string $q = '') use ($rest, $origin): ?string {
     if (!$rest) return null;
     if (str_contains($rest, 'rest_route=')) return "$origin/?rest_route=$route" . ($q ? "&$q" : '');
@@ -95,12 +158,12 @@ if (is_int($counts['media'] ?? null) && $counts['media'] > 15000) $risks[] = 'Ve
 
 ksort($sitemapUrls); ksort($sitemapQueries);
 $survey = [
-    'input' => $input, 'origin' => $origin, 'hosts' => $hosts, 'surveyedAt' => gmdate('c'),
+    'input' => $input, 'homeUrl' => $home['url'], 'origin' => $origin, 'hosts' => $hosts, 'surveyedAt' => gmdate('c'),
     'name' => $restRoot['name'] ?? (qs($doc, 'meta[property="og:site_name"]')?->getAttribute('content') ?: trim(qs($doc, 'title')?->textContent ?? '')),
     'description' => $restRoot['description'] ?? '',
     'lang' => qs($doc, 'html')?->getAttribute('lang') ?: 'en',
     'generator' => qs($doc, 'meta[name=generator]')?->getAttribute('content'),
-    'isWordPress' => (bool)($rest || preg_match('/wp-content|wp-includes/', $html)),
+    'isWordPress' => true, 'wordpressCheck' => $wpCheck,
     'rest' => $rest, 'namespaces' => $restRoot['namespaces'] ?? [],
     'seoPlugin' => (function () use ($restRoot) { foreach ($restRoot['namespaces'] ?? [] as $n) if (preg_match('/yoast|rankmath|aioseo|seopress/i', $n)) return $n; return null; })(),
     'types' => $types, 'counts' => $counts,

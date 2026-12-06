@@ -59,7 +59,7 @@ A run is a **sample of 3 pages** by default, so you can look at the result befor
 | Command | Result |
 | :-- | :-- |
 | `wp2cf migrate <url> [workspace] [--full]` | the whole pipeline below |
-| `wp2cf survey <url> --out <ws>` | REST availability, counts, theme, plugins, sitemaps, risks |
+| `wp2cf survey <url> --out <ws>` | WordPress check (exit 3 and a report if the site is not WordPress), REST availability, counts, theme, plugins, sitemaps, risks |
 | `wp2cf export --out <ws> [--max-pages N] [--concurrency N]` | REST API + full crawl, assets downloaded to the same paths |
 | `wp2cf scaffold --out <ws>` | `wrangler.jsonc`, `_redirects`, `_headers` |
 | `wp2cf build --out <ws> [--preview]` | `dist/` with pages, `sitemap.xml`, `feed.xml`, `404.html` |

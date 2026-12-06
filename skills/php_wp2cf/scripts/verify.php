@@ -1,7 +1,8 @@
 <?php
-// Step 5 — verify the build (dist/) against the old site. Usage: php verify.php --out <workspace>
+// Step 5 — verify the build (dist/) against the old site. Usage: php verify.php --out <workspace> [--strict-links]
 // Checks: every crawled URL + every old-sitemap URL is served (file or redirect), internal links/assets resolve,
 // Workers static-asset limits. Writes migration/verify.json; exit 1 if any old URL would 404.
+// --strict-links: broken internal links/assets also fail (deploy.sh uses it for production).
 declare(strict_types=1);
 require __DIR__ . '/../lib/util.php';
 ini_set('memory_limit', '2G');
@@ -128,4 +129,4 @@ $result = [
 ];
 write_json($ws['root'] . '/migration/verify.json', $result);
 echo json_encode([...$result, 'missingOld' => array_slice($result['missingOld'], 0, 20), 'brokenSample' => array_slice($result['brokenSample'], 0, 20)], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES), "\n";
-exit($missingOld || $queryLinks || $empty || ($crawl['truncated'] ?? 0) || $big || !$result['fileLimitOk'] ? 1 : 0);
+exit($missingOld || $queryLinks || (!empty($a['strict-links']) && $broken) || $empty || ($crawl['truncated'] ?? 0) || $big || !$result['fileLimitOk'] ? 1 : 0);

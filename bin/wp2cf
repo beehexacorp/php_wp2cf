@@ -15,6 +15,17 @@ array_shift($argv);
 $cmd = array_shift($argv) ?? 'help';
 
 if (isset($php[$cmd])) {
+    // same config file as run.sh / deploy.sh (they source it themselves): load it for the PHP steps too, so
+    // WP2CF_CHROME, WP2CF_PREVIEW_ZONE etc. also apply when a step is run on its own
+    $conf = getenv('WP2CF_CONFIG') ?: (getenv('HOME') . '/.config/wp2cf/env');
+    if (is_file($conf)) {
+        $env = shell_exec('bash -c ' . escapeshellarg('set -a; . "$1" >/dev/null 2>&1; env -0') . ' _ ' . escapeshellarg($conf));
+        foreach (explode("\0", (string)$env) as $kv) {
+            if (!str_contains($kv, '=')) continue;
+            [$k, $v] = explode('=', $kv, 2);
+            if ((str_starts_with($k, 'WP2CF_') || str_starts_with($k, 'CLOUDFLARE_') || $k === 'PUBLIC_PREVIEW') && getenv($k) !== $v) putenv("$k=$v");
+        }
+    }
     $parts = [PHP_BINARY, $scripts . '/' . $php[$cmd]];
 } elseif (isset($sh[$cmd])) {
     $parts = ['bash', $scripts . '/' . $sh[$cmd]];
@@ -24,7 +35,7 @@ if (isset($php[$cmd])) {
 
     Usage: wp2cf <command> [args]
       migrate <url> [workspace] [--full]   whole pipeline (sample of 3 pages unless --full)
-      survey <url> --out <ws>              inspect the site
+      survey <url> --out <ws>              WordPress check + inspect the site (exit 3: not WordPress)
       export --out <ws>                    REST + crawl, download assets
       scaffold --out <ws>                  wrangler.jsonc, _redirects, _headers
       build --out <ws> [--preview]         write dist/
