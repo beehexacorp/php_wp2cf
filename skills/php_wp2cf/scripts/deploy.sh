@@ -11,7 +11,8 @@ B="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$WS"
 php "$B/scaffold.php" --out . > migration/scaffold.json   # refresh wrangler.jsonc (preview domain from config)
 if [ "$TARGET" = preview ]; then php "$B/build.php" --out . --preview > /dev/null; else php "$B/build.php" --out . > /dev/null; fi
-php "$B/verify.php" --out . > /dev/null || { echo "verify failed — fix before deploying (see migration/verify.json)"; exit 1; }
+STRICT=(); [ "$TARGET" = production ] && STRICT=(--strict-links)  # broken internal links block production only
+php "$B/verify.php" --out . ${STRICT[@]+"${STRICT[@]}"} > /dev/null || { echo "verify failed — fix before deploying (see migration/verify.json)"; exit 1; }
 export NODE_OPTIONS="${NODE_OPTIONS:-} --dns-result-order=ipv4first"
 if [ "$TARGET" = preview ]; then
   npx --yes wrangler@4 deploy --env preview "$@"
