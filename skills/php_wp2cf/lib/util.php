@@ -38,6 +38,7 @@ function http_get(string $url, array $o = []): array {
 
 /** Fetch many URLs concurrently (curl_multi). Returns responses in input order. */
 function http_multi(array $urls, int $limit = 6, array $o = []): array {
+    $limit = max(1, $limit); // 0 would start nothing and return no results
     $out = [];
     $mh = curl_multi_init();
     $active = [];
@@ -117,12 +118,38 @@ function http_json(string $url): array {
 }
 
 // ---------- files ----------
+/** Decode JSONC (wrangler.jsonc): line and block comments and trailing commas outside strings. Null if invalid. */
+function jsonc_decode(string $s): ?array {
+    $out = ''; $n = strlen($s);
+    for ($i = 0; $i < $n; $i++) {
+        $c = $s[$i];
+        if ($c === '"') { // copy a string literal as is
+            $j = $i + 1;
+            while ($j < $n && $s[$j] !== '"') $j += $s[$j] === '\\' ? 2 : 1;
+            $out .= substr($s, $i, $j - $i + 1); $i = $j; continue;
+        }
+        if ($c === '/' && ($s[$i + 1] ?? '') === '/') { while ($i < $n && $s[$i] !== "\n") $i++; $out .= "\n"; continue; }
+        if ($c === '/' && ($s[$i + 1] ?? '') === '*') { $e = strpos($s, '*/', $i + 2); if ($e === false) return null; $i = $e + 1; continue; }
+        if ($c === ',') { // drop a comma followed only by whitespace/comments before } or ]
+            $rest = substr($s, $i + 1);
+            $rest = preg_replace('#^(?:\s+|//[^\n]*|/\*.*?\*/)*#s', '', $rest);
+            if ($rest !== '' && ($rest[0] === '}' || $rest[0] === ']')) continue;
+        }
+        $out .= $c;
+    }
+    $d = json_decode($out, true);
+    return is_array($d) ? $d : null;
+}
 function read_json(string $p, mixed $fallback = null): mixed {
     if (!is_file($p)) return $fallback;
     $d = json_decode((string)file_get_contents($p), true);
     return $d ?? $fallback;
 }
-function write_file(string $p, string $v): void { @mkdir(dirname($p), 0777, true); file_put_contents($p, $v); }
+function write_file(string $p, string $v): void {
+    $d = dirname($p);
+    if (!is_dir($d) && !@mkdir($d, 0777, true) && !is_dir($d)) fail("cannot create folder $d (a file with that name exists?)");
+    if (@file_put_contents($p, $v) !== strlen($v)) fail("cannot write $p");
+}
 function write_json(string $p, mixed $v): void { write_file($p, json_encode($v, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE) . "\n"); }
 function rrmdir(string $d): void {
     if (!is_dir($d)) return;
@@ -140,7 +167,11 @@ function list_files(string $dir): array {
     return $o;
 }
 function copy_tree(string $src, string $dst): void {
-    foreach (list_files($src) as $rel => $_) { @mkdir(dirname($dst . $rel), 0777, true); copy($src . $rel, $dst . $rel); }
+    foreach (list_files($src) as $rel => $_) {
+        $d = dirname($dst . $rel);
+        if (!is_dir($d) && !@mkdir($d, 0777, true) && !is_dir($d)) fail("cannot create folder $d (a file with that name exists?)");
+        if (!@copy($src . $rel, $dst . $rel)) fail("cannot copy $src$rel to $dst$rel");
+    }
 }
 
 /** Frontmatter: `key: <json>` lines (JSON ⊂ YAML) — trivially parseable, still human-editable. */
@@ -191,7 +222,17 @@ function resolve_url(string $u, string $base): ?array {
 function site_path(string $u, string $base, array $hosts): ?string {
     $p = resolve_url($u, $base);
     if (!$p || !in_array($p['host'], $hosts, true)) return null;
-    return rawurldecode($p['path']);
+    return decoded_path($p['path']);
+}
+/** Percent-decode a URL path and remove dot segments again, so an encoded "%2E%2E%2F" cannot climb out of the
+ *  site root (the path is used for file names). Null for paths with NUL bytes. */
+function decoded_path(string $path): ?string {
+    $d = rawurldecode($path);
+    if (str_contains($d, "\0")) return null;
+    $segs = [];
+    foreach (explode('/', $d) as $s) { if ($s === '..') { if (count($segs) > 1) array_pop($segs); } elseif ($s !== '.') $segs[] = $s; }
+    $d = implode('/', $segs);
+    return ($d === '' || $d[0] !== '/') ? '/' . ltrim($d, '/') : $d;
 }
 const CONTENT_QUERY = '/^(query-\d+-page|paged|page|page_id|p|cat|tag|author|m|year|monthnum|day|cpage|e-page-[\w-]+|product-page)$/';
 /** Static path for a same-site URL whose query string selects content, else null:
@@ -203,7 +244,8 @@ function query_path(string $u, string $base, array $hosts): ?array {
     $kept = array_values(array_filter($pairs, fn($kv) => preg_match(CONTENT_QUERY, $kv[0]) && preg_match('/^[\w-]+$/', $kv[1])));
     if (!$kept) return null;
     usort($kept, fn($a, $b) => strcmp($a[0], $b[0]));
-    $basePath = rawurldecode($p['path']);
+    $basePath = decoded_path($p['path']);
+    if ($basePath === null) return null;
     $key = implode('&', array_map(fn($kv) => "$kv[0]=$kv[1]", $kept));
     $dir = str_ends_with($basePath, '/') ? $basePath : "$basePath/";
     $to = $dir . implode('', array_map(fn($kv) => preg_match('/^(paged|page)$/', $kv[0]) ? "page/$kv[1]/" : "$kv[0]/$kv[1]/", $kept));

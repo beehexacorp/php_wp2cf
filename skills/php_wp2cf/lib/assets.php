@@ -28,6 +28,18 @@ final class Assets {
             $p = site_path($u, $base, $this->hosts);
             if ($this->isAsset($p) && !isset($this->seen[$p])) $this->queue[$p] = true;
         }
+        // relative references (images/logo.png, ../uploads/x.jpg) in HTML attributes, resolved against $base,
+        // which should be the URL of the page the HTML comes from
+        preg_match_all('#\b(?:src|href|data-src|data-lazy-src|poster)=["\']([^"\'\s]+)["\']|\bsrcset=["\']([^"\']+)["\']#i', $s, $mm, PREG_SET_ORDER);
+        foreach ($mm as $m) {
+            $cands = !empty($m[2]) ? array_map(fn($x) => preg_split('/\s+/', trim($x))[0], explode(',', $m[2])) : [$m[1]];
+            foreach ($cands as $u) {
+                $u = str_replace('&amp;', '&', $u);
+                if ($u === '' || $u[0] === '/' || $u[0] === '#' || $u[0] === '?' || $u[0] === '{' || preg_match('#^[a-z][a-z0-9+.-]*:#i', $u)) continue;
+                $p = site_path($u, $base, $this->hosts);
+                if ($this->isAsset($p) && !isset($this->seen[$p])) $this->queue[$p] = true;
+            }
+        }
     }
 
     public function flush(): void {
@@ -53,9 +65,12 @@ final class Assets {
         if (!$r['ok']) { $this->seen[$p] = $r['status'] ? "missing:{$r['status']}" : 'error'; if (!$r['status']) logmsg('asset error', $p, $r['error']); return; }
         if (strlen($r['body']) > MAX_FILE) { $this->seen[$p] = 'too-large'; logmsg('too large (>25MB), left on origin:', $p); return; }
         $dest = $this->publicDir . $p;
-        @mkdir(dirname($dest), 0777, true);
-        if (str_ends_with($p, '.css')) { $this->collectCss($r['body'], $url); file_put_contents($dest, relativize($r['body'], $this->hosts)); }
-        else file_put_contents($dest, $r['body']);
+        $body = $r['body'];
+        if (str_ends_with($p, '.css')) { $this->collectCss($body, $url); $body = relativize($body, $this->hosts); }
+        $dir = dirname($dest);
+        if ((!is_dir($dir) && !@mkdir($dir, 0777, true) && !is_dir($dir)) || @file_put_contents($dest, $body) !== strlen($body)) {
+            $this->seen[$p] = 'error'; logmsg('asset not written', $p, '(a file and a folder share this path, or the disk is full)'); return;
+        }
         $this->seen[$p] = 'ok';
     }
 

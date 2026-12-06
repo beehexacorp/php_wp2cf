@@ -16,10 +16,15 @@ $survey = read_json($ws['survey']);
 if (!$survey) fail('run survey.php first');
 $MAX = (int)($a['max-pages'] ?? 5000);
 $CONC = (int)($a['concurrency'] ?? 6);
+if ($MAX < 1 || $CONC < 1) fail('--max-pages and --concurrency must be at least 1', 2);
 $SAMPLE = !empty($a['sample']);
 $origin = $survey['origin'];
 $hosts = $survey['hosts'];
 $inputUrl = str_starts_with($survey['input'], 'http') ? $survey['input'] : 'https://' . $survey['input'];
+// example.com/blog redirecting to /blog/: the crawl root is /blog/, not / (only this case; a homepage that
+// redirects elsewhere, e.g. / → /en/, keeps the root of the URL as typed)
+$typedPath = parse_url($inputUrl, PHP_URL_PATH) ?: '/';
+if (!str_ends_with($typedPath, '/') && parse_url($survey['homeUrl'] ?? '', PHP_URL_PATH) === "$typedPath/") $inputUrl = $survey['homeUrl'];
 $basePath = preg_replace('#[^/]*$#', '', parse_url($inputUrl, PHP_URL_PATH) ?: '/') ?: '/';
 $assets = new Assets($origin, $hosts, $ws['public'], 8, $basePath);
 
@@ -134,7 +139,7 @@ if (!$crawl) {
                 if (!str_contains($r['headers']['content-type'] ?? '', 'text/html')) continue;
                 $html = $r['body'];
                 $file = hash36($p) . '.html';
-                file_put_contents($ws['raw'] . '/' . $file, $html);
+                write_file($ws['raw'] . '/' . $file, $html);
                 $crawl['pages'][$p] = $file;
                 if (!$SAMPLE) {
                     preg_match_all('/(?:href|src)=["\']([^"\'#]+)[^"\']*["\']/', $html, $mm);  // links + iframes (WP post embeds)
@@ -154,7 +159,13 @@ if (!$crawl) {
     $mainText = function (string $file) use ($ws): string {
         $d = dom((string)file_get_contents($ws['raw'] . '/' . $file));
         foreach (qsa($d, 'script, style, noscript, form') as $n) $n->remove();
-        return trim(preg_replace('/\s+/u', ' ', $d->body?->textContent ?? ''));
+        // text plus image/link/embed targets (query strings dropped), so a page 2 with other images but the same
+        // captions is not mistaken for page 1
+        $refs = [];
+        foreach (qsa($d, 'img[src], img[data-src], source[srcset], a[href], iframe[src], video[src]') as $n)
+            foreach (['src', 'data-src', 'srcset', 'href'] as $k) if ($n->hasAttribute($k)) $refs[] = preg_replace('/\?[^\s,]*/', '', $n->getAttribute($k));
+        sort($refs);
+        return trim(preg_replace('/\s+/u', ' ', $d->body?->textContent ?? '')) . "\n" . implode("\n", array_unique($refs));
     };
     foreach ($queries as $to => $from) {
         $b = explode('?', $from)[0];
@@ -359,6 +370,8 @@ foreach ($groups as $k => $ps) {
     $rootPath[$k] = $diffs ? $lca($diffs) : null;
 }
 
+// URL a page had on the old site (base for its relative asset references)
+$urlOfPage = fn(string $p): string => $origin . implode('/', array_map('rawurlencode', explode('/', explode('?', $queryOld[$p] ?? $p)[0])));
 $refs = array_flip($crawl['sample']['references'] ?? []);
 $pages = [];
 foreach ($groups as $k => $ps) {
@@ -378,10 +391,10 @@ foreach ($groups as $k => $ps) {
             $parts = explode('<!--WP2CF-CONTENT-->', $normalize($doc->body->innerHTML, $P['pageTitle']), 2);
             $before = $parts[0]; $after = $parts[1] ?? '';
             $shellId = hash36($before . $after);
-            if (!isset($shells[$shellId])) { $shells[$shellId] = ['before' => $before, 'after' => $after, 'sample' => $p]; $assets->collect($before . $after); }
+            if (!isset($shells[$shellId])) { $shells[$shellId] = ['before' => $before, 'after' => $after, 'sample' => $p]; $assets->collect($before . $after, $urlOfPage($p)); }
         }
         $body = relativize($body, $hosts);
-        $assets->collect($body);
+        $assets->collect($body, $urlOfPage($p));
         unset($P['doc']);
         $pages[$p] = $P + ['body' => $body, 'shellId' => $shellId];
     }
@@ -403,12 +416,20 @@ foreach ($shells as &$sh) { $sh['before'] = $toOrigin($restoreNoscript($sh['befo
 unset($sh);
 foreach ($pages as &$c) { $c['body'] = $toOrigin($restoreNoscript($c['body'])); $c['seo'] = $restoreNoscript($c['seo']); }
 unset($c);
-foreach ($shells as $sh) $assets->collect($sh['before'] . $sh['after']); // noscript contents (e.g. <img> fallbacks) were hidden while collecting
-foreach ($pages as $c) $assets->collect($c['body']);
+foreach ($shells as $sh) $assets->collect($sh['before'] . $sh['after'], $urlOfPage($sh['sample'] ?? '/')); // noscript contents (e.g. <img> fallbacks) were hidden while collecting
+foreach ($pages as $p => $c) $assets->collect($c['body'], $urlOfPage($p));
 $catById = array_column($terms['categories'], 'slug', 'id');
 $tagById = array_column($terms['tags'], 'slug', 'id');
 $userById = array_column($terms['authors'], 'slug', 'id');
-$fileFor = fn(string $p) => $ws['content'] . '/pages/' . (trim($p, '/') ?: 'index') . '.html';
+// one file per page; build reads the permalink from the frontmatter, so a colliding name (/ and /index/, /a and /a/)
+// just gets a suffix instead of overwriting the other page
+$usedFiles = [];
+$fileFor = function (string $p) use ($ws, &$usedFiles): string {
+    $name = trim($p, '/') ?: 'index';
+    for ($n = 2, $try = $name; isset($usedFiles[strtolower($try)]); $n++) $try = "$name~$n";
+    $usedFiles[strtolower($try)] = true;
+    return $ws['content'] . '/pages/' . $try . '.html';
+};
 $kindOf = function (string $cls): string {
     $h = fn($w) => (bool)preg_match("/\\b$w\\b/", $cls);
     return $h('single-post') ? 'post' : ($h('page') && !$h('archive') && !$h('blog') ? 'page'
@@ -444,6 +465,7 @@ foreach ($pages as $p => $c) {
         'lang' => $c['lang'],
         'bodyClass' => $c['bodyClass'],
         'shell' => $c['shellId'],
+        'fullBody' => $c['shellId'] === null ? true : null, // whole <body> exported (theme chrome included): build adds no shell
         'head' => $c['head'], 'foot' => $c['foot'],
         'seo' => $c['seo'] ?: null, // raw: absolute URLs stay valid after DNS cutover
     ];

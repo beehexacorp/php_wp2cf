@@ -95,7 +95,7 @@ if (is_int($counts['media'] ?? null) && $counts['media'] > 15000) $risks[] = 'Ve
 
 ksort($sitemapUrls); ksort($sitemapQueries);
 $survey = [
-    'input' => $input, 'origin' => $origin, 'hosts' => $hosts, 'surveyedAt' => gmdate('c'),
+    'input' => $input, 'homeUrl' => $home['url'], 'origin' => $origin, 'hosts' => $hosts, 'surveyedAt' => gmdate('c'),
     'name' => $restRoot['name'] ?? (qs($doc, 'meta[property="og:site_name"]')?->getAttribute('content') ?: trim(qs($doc, 'title')?->textContent ?? '')),
     'description' => $restRoot['description'] ?? '',
     'lang' => qs($doc, 'html')?->getAttribute('lang') ?: 'en',
