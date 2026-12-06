@@ -38,6 +38,7 @@ function http_get(string $url, array $o = []): array {
 
 /** Fetch many URLs concurrently (curl_multi). Returns responses in input order. */
 function http_multi(array $urls, int $limit = 6, array $o = []): array {
+    $limit = max(1, $limit); // 0 would start nothing and return no results
     $out = [];
     $mh = curl_multi_init();
     $active = [];
