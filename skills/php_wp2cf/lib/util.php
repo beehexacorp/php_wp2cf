@@ -117,6 +117,28 @@ function http_json(string $url): array {
 }
 
 // ---------- files ----------
+/** Decode JSONC (wrangler.jsonc): line and block comments and trailing commas outside strings. Null if invalid. */
+function jsonc_decode(string $s): ?array {
+    $out = ''; $n = strlen($s);
+    for ($i = 0; $i < $n; $i++) {
+        $c = $s[$i];
+        if ($c === '"') { // copy a string literal as is
+            $j = $i + 1;
+            while ($j < $n && $s[$j] !== '"') $j += $s[$j] === '\\' ? 2 : 1;
+            $out .= substr($s, $i, $j - $i + 1); $i = $j; continue;
+        }
+        if ($c === '/' && ($s[$i + 1] ?? '') === '/') { while ($i < $n && $s[$i] !== "\n") $i++; $out .= "\n"; continue; }
+        if ($c === '/' && ($s[$i + 1] ?? '') === '*') { $e = strpos($s, '*/', $i + 2); if ($e === false) return null; $i = $e + 1; continue; }
+        if ($c === ',') { // drop a comma followed only by whitespace/comments before } or ]
+            $rest = substr($s, $i + 1);
+            $rest = preg_replace('#^(?:\s+|//[^\n]*|/\*.*?\*/)*#s', '', $rest);
+            if ($rest !== '' && ($rest[0] === '}' || $rest[0] === ']')) continue;
+        }
+        $out .= $c;
+    }
+    $d = json_decode($out, true);
+    return is_array($d) ? $d : null;
+}
 function read_json(string $p, mixed $fallback = null): mixed {
     if (!is_file($p)) return $fallback;
     $d = json_decode((string)file_get_contents($p), true);
