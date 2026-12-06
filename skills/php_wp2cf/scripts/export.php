@@ -365,6 +365,8 @@ foreach ($groups as $k => $ps) {
     $rootPath[$k] = $diffs ? $lca($diffs) : null;
 }
 
+// URL a page had on the old site (base for its relative asset references)
+$urlOfPage = fn(string $p): string => $origin . implode('/', array_map('rawurlencode', explode('/', explode('?', $queryOld[$p] ?? $p)[0])));
 $refs = array_flip($crawl['sample']['references'] ?? []);
 $pages = [];
 foreach ($groups as $k => $ps) {
@@ -384,10 +386,10 @@ foreach ($groups as $k => $ps) {
             $parts = explode('<!--WP2CF-CONTENT-->', $normalize($doc->body->innerHTML, $P['pageTitle']), 2);
             $before = $parts[0]; $after = $parts[1] ?? '';
             $shellId = hash36($before . $after);
-            if (!isset($shells[$shellId])) { $shells[$shellId] = ['before' => $before, 'after' => $after, 'sample' => $p]; $assets->collect($before . $after); }
+            if (!isset($shells[$shellId])) { $shells[$shellId] = ['before' => $before, 'after' => $after, 'sample' => $p]; $assets->collect($before . $after, $urlOfPage($p)); }
         }
         $body = relativize($body, $hosts);
-        $assets->collect($body);
+        $assets->collect($body, $urlOfPage($p));
         unset($P['doc']);
         $pages[$p] = $P + ['body' => $body, 'shellId' => $shellId];
     }
@@ -409,8 +411,8 @@ foreach ($shells as &$sh) { $sh['before'] = $toOrigin($restoreNoscript($sh['befo
 unset($sh);
 foreach ($pages as &$c) { $c['body'] = $toOrigin($restoreNoscript($c['body'])); $c['seo'] = $restoreNoscript($c['seo']); }
 unset($c);
-foreach ($shells as $sh) $assets->collect($sh['before'] . $sh['after']); // noscript contents (e.g. <img> fallbacks) were hidden while collecting
-foreach ($pages as $c) $assets->collect($c['body']);
+foreach ($shells as $sh) $assets->collect($sh['before'] . $sh['after'], $urlOfPage($sh['sample'] ?? '/')); // noscript contents (e.g. <img> fallbacks) were hidden while collecting
+foreach ($pages as $p => $c) $assets->collect($c['body'], $urlOfPage($p));
 $catById = array_column($terms['categories'], 'slug', 'id');
 $tagById = array_column($terms['tags'], 'slug', 'id');
 $userById = array_column($terms['authors'], 'slug', 'id');
