@@ -14,6 +14,7 @@ if (empty($a['out'])) fail('usage: export.php --out <dir>', 2);
 $ws = workspace(realpath($a['out']) ?: $a['out']);
 $survey = read_json($ws['survey']);
 if (!$survey) fail('run survey.php first');
+if (($survey['isWordPress'] ?? true) === false) fail("not a WordPress site (see {$ws['survey']}) — wp2cf only migrates WordPress", 3);
 $MAX = (int)($a['max-pages'] ?? 5000);
 $CONC = (int)($a['concurrency'] ?? 6);
 if ($MAX < 1 || $CONC < 1) fail('--max-pages and --concurrency must be at least 1', 2);

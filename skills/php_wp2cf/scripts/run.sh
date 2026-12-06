@@ -19,7 +19,9 @@ MODE=--sample; EXPORT_ARGS=()
 for x in "$@"; do if [ "$x" = --full ]; then MODE=""; else EXPORT_ARGS+=("$x"); fi; done
 mkdir -p "$WS"; WS="$(cd "$WS" && pwd)"
 
-php "$B/survey.php" "$URL" --out "$WS" > /dev/null
+# survey first: it checks that the site is WordPress; exit 3 = not WordPress (report already printed), stop here
+SURVEY_RC=0; php "$B/survey.php" "$URL" --out "$WS" > /dev/null || SURVEY_RC=$?
+if [ "$SURVEY_RC" = 3 ]; then exit 3; elif [ "$SURVEY_RC" != 0 ]; then echo "[wp2cf] survey failed (exit $SURVEY_RC)"; exit "$SURVEY_RC"; fi
 php "$B/export.php" --out "$WS" $MODE ${EXPORT_ARGS[@]+"${EXPORT_ARGS[@]}"}
 php "$B/scaffold.php" --out "$WS" > "$WS/migration/scaffold.json"
 cat "$WS/migration/scaffold.json" >&2
