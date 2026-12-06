@@ -134,7 +134,7 @@ if (!$crawl) {
                 if (!str_contains($r['headers']['content-type'] ?? '', 'text/html')) continue;
                 $html = $r['body'];
                 $file = hash36($p) . '.html';
-                file_put_contents($ws['raw'] . '/' . $file, $html);
+                write_file($ws['raw'] . '/' . $file, $html);
                 $crawl['pages'][$p] = $file;
                 if (!$SAMPLE) {
                     preg_match_all('/(?:href|src)=["\']([^"\'#]+)[^"\']*["\']/', $html, $mm);  // links + iframes (WP post embeds)

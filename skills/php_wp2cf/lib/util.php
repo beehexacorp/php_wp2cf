@@ -144,7 +144,11 @@ function read_json(string $p, mixed $fallback = null): mixed {
     $d = json_decode((string)file_get_contents($p), true);
     return $d ?? $fallback;
 }
-function write_file(string $p, string $v): void { @mkdir(dirname($p), 0777, true); file_put_contents($p, $v); }
+function write_file(string $p, string $v): void {
+    $d = dirname($p);
+    if (!is_dir($d) && !@mkdir($d, 0777, true) && !is_dir($d)) fail("cannot create folder $d (a file with that name exists?)");
+    if (@file_put_contents($p, $v) !== strlen($v)) fail("cannot write $p");
+}
 function write_json(string $p, mixed $v): void { write_file($p, json_encode($v, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE) . "\n"); }
 function rrmdir(string $d): void {
     if (!is_dir($d)) return;
@@ -162,7 +166,11 @@ function list_files(string $dir): array {
     return $o;
 }
 function copy_tree(string $src, string $dst): void {
-    foreach (list_files($src) as $rel => $_) { @mkdir(dirname($dst . $rel), 0777, true); copy($src . $rel, $dst . $rel); }
+    foreach (list_files($src) as $rel => $_) {
+        $d = dirname($dst . $rel);
+        if (!is_dir($d) && !@mkdir($d, 0777, true) && !is_dir($d)) fail("cannot create folder $d (a file with that name exists?)");
+        if (!@copy($src . $rel, $dst . $rel)) fail("cannot copy $src$rel to $dst$rel");
+    }
 }
 
 /** Frontmatter: `key: <json>` lines (JSON ⊂ YAML) — trivially parseable, still human-editable. */
