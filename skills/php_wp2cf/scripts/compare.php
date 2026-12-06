@@ -85,9 +85,15 @@ function load_png(string $f): ?GdImage { $im = @imagecreatefrompng($f); return $
 $tmp = sys_get_temp_dir() . '/wp2cf-compare-' . getmypid();
 @mkdir($tmp);
 $jobs = [];
+// query pages were exported under a static path (/blog/?paged=2 → /blog/page/2/): screenshot the old site at its
+// original URL (crawl.json queries: static path → old URL)
+$oldUrlOf = read_json($ws['root'] . '/migration/crawl.json', [])['queries'] ?? [];
+$encPath = fn(string $p) => implode('/', array_map('rawurlencode', explode('/', $p)));
 foreach ($VIEWPORTS as [$vp, $w, $ua]) foreach ($paths as $i => $p) {
-    $enc = implode('/', array_map('rawurlencode', explode('/', $p)));
-    $jobs[] = ['vp' => $vp, 'path' => $p, 'width' => $w, 'ua' => $ua, 'url' => rtrim($survey['origin'], '/') . $enc, 'out' => "$tmp/" . count($jobs) . '-old.png', 'which' => 'old'];
+    $enc = $encPath($p);
+    $old = $oldUrlOf[$p] ?? null;
+    $oldEnc = $old === null ? $enc : $encPath(explode('?', $old, 2)[0]) . (str_contains($old, '?') ? '?' . explode('?', $old, 2)[1] : '');
+    $jobs[] = ['vp' => $vp, 'path' => $p, 'width' => $w, 'ua' => $ua, 'url' => rtrim($survey['origin'], '/') . $oldEnc, 'out' => "$tmp/" . count($jobs) . '-old.png', 'which' => 'old'];
     $jobs[] = ['vp' => $vp, 'path' => $p, 'width' => $w, 'ua' => $ua, 'url' => rtrim((string)$a['target'], '/') . $enc, 'out' => "$tmp/" . count($jobs) . '-new.png', 'which' => 'new'];
 }
 $done = [];
