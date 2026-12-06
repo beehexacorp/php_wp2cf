@@ -154,7 +154,13 @@ if (!$crawl) {
     $mainText = function (string $file) use ($ws): string {
         $d = dom((string)file_get_contents($ws['raw'] . '/' . $file));
         foreach (qsa($d, 'script, style, noscript, form') as $n) $n->remove();
-        return trim(preg_replace('/\s+/u', ' ', $d->body?->textContent ?? ''));
+        // text plus image/link/embed targets (query strings dropped), so a page 2 with other images but the same
+        // captions is not mistaken for page 1
+        $refs = [];
+        foreach (qsa($d, 'img[src], img[data-src], source[srcset], a[href], iframe[src], video[src]') as $n)
+            foreach (['src', 'data-src', 'srcset', 'href'] as $k) if ($n->hasAttribute($k)) $refs[] = preg_replace('/\?[^\s,]*/', '', $n->getAttribute($k));
+        sort($refs);
+        return trim(preg_replace('/\s+/u', ' ', $d->body?->textContent ?? '')) . "\n" . implode("\n", array_unique($refs));
     };
     foreach ($queries as $to => $from) {
         $b = explode('?', $from)[0];
