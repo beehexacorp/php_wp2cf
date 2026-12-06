@@ -191,7 +191,17 @@ function resolve_url(string $u, string $base): ?array {
 function site_path(string $u, string $base, array $hosts): ?string {
     $p = resolve_url($u, $base);
     if (!$p || !in_array($p['host'], $hosts, true)) return null;
-    return rawurldecode($p['path']);
+    return decoded_path($p['path']);
+}
+/** Percent-decode a URL path and remove dot segments again, so an encoded "%2E%2E%2F" cannot climb out of the
+ *  site root (the path is used for file names). Null for paths with NUL bytes. */
+function decoded_path(string $path): ?string {
+    $d = rawurldecode($path);
+    if (str_contains($d, "\0")) return null;
+    $segs = [];
+    foreach (explode('/', $d) as $s) { if ($s === '..') { if (count($segs) > 1) array_pop($segs); } elseif ($s !== '.') $segs[] = $s; }
+    $d = implode('/', $segs);
+    return ($d === '' || $d[0] !== '/') ? '/' . ltrim($d, '/') : $d;
 }
 const CONTENT_QUERY = '/^(query-\d+-page|paged|page|page_id|p|cat|tag|author|m|year|monthnum|day|cpage|e-page-[\w-]+|product-page)$/';
 /** Static path for a same-site URL whose query string selects content, else null:
@@ -203,7 +213,8 @@ function query_path(string $u, string $base, array $hosts): ?array {
     $kept = array_values(array_filter($pairs, fn($kv) => preg_match(CONTENT_QUERY, $kv[0]) && preg_match('/^[\w-]+$/', $kv[1])));
     if (!$kept) return null;
     usort($kept, fn($a, $b) => strcmp($a[0], $b[0]));
-    $basePath = rawurldecode($p['path']);
+    $basePath = decoded_path($p['path']);
+    if ($basePath === null) return null;
     $key = implode('&', array_map(fn($kv) => "$kv[0]=$kv[1]", $kept));
     $dir = str_ends_with($basePath, '/') ? $basePath : "$basePath/";
     $to = $dir . implode('', array_map(fn($kv) => preg_match('/^(paged|page)$/', $kv[0]) ? "page/$kv[1]/" : "$kv[0]/$kv[1]/", $kept));
