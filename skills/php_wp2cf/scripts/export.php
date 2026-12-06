@@ -16,10 +16,15 @@ $survey = read_json($ws['survey']);
 if (!$survey) fail('run survey.php first');
 $MAX = (int)($a['max-pages'] ?? 5000);
 $CONC = (int)($a['concurrency'] ?? 6);
+if ($MAX < 1 || $CONC < 1) fail('--max-pages and --concurrency must be at least 1', 2);
 $SAMPLE = !empty($a['sample']);
 $origin = $survey['origin'];
 $hosts = $survey['hosts'];
 $inputUrl = str_starts_with($survey['input'], 'http') ? $survey['input'] : 'https://' . $survey['input'];
+// example.com/blog redirecting to /blog/: the crawl root is /blog/, not / (only this case; a homepage that
+// redirects elsewhere, e.g. / → /en/, keeps the root of the URL as typed)
+$typedPath = parse_url($inputUrl, PHP_URL_PATH) ?: '/';
+if (!str_ends_with($typedPath, '/') && parse_url($survey['homeUrl'] ?? '', PHP_URL_PATH) === "$typedPath/") $inputUrl = $survey['homeUrl'];
 $basePath = preg_replace('#[^/]*$#', '', parse_url($inputUrl, PHP_URL_PATH) ?: '/') ?: '/';
 $assets = new Assets($origin, $hosts, $ws['public'], 8, $basePath);
 
