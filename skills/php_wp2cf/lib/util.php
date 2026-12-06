@@ -283,7 +283,15 @@ function workspace(string $dir): array {
 
 // ---------- DOM ----------
 function dom(string $html): Dom\HTMLDocument { return Dom\HTMLDocument::createFromString($html, LIBXML_NOERROR); }
-function outer(Dom\Node $n): string { return $n instanceof Dom\Element ? $n->outerHTML : ($n->textContent ?? ''); }
+// PHP 8.4 compatibility: Dom\Element::$outerHTML and ParentNode::$children only exist from PHP 8.5
+function outer_html(Dom\Element $e): string { return PHP_VERSION_ID >= 80500 ? $e->outerHTML : $e->ownerDocument->saveHtml($e); }
+/** @return Dom\Element[] */
+function child_elements(Dom\Element $e): array {
+    if (PHP_VERSION_ID >= 80500) return iterator_to_array($e->children, false);
+    $o = []; foreach ($e->childNodes as $c) if ($c instanceof Dom\Element) $o[] = $c;
+    return $o;
+}
+function outer(Dom\Node $n): string { return $n instanceof Dom\Element ? outer_html($n) : ($n->textContent ?? ''); }
 function qsa(Dom\Node $root, string $sel): array {
     try { return iterator_to_array($root->querySelectorAll($sel), false); } catch (Throwable) { return []; }
 }
