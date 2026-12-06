@@ -408,7 +408,15 @@ foreach ($pages as $c) $assets->collect($c['body']);
 $catById = array_column($terms['categories'], 'slug', 'id');
 $tagById = array_column($terms['tags'], 'slug', 'id');
 $userById = array_column($terms['authors'], 'slug', 'id');
-$fileFor = fn(string $p) => $ws['content'] . '/pages/' . (trim($p, '/') ?: 'index') . '.html';
+// one file per page; build reads the permalink from the frontmatter, so a colliding name (/ and /index/, /a and /a/)
+// just gets a suffix instead of overwriting the other page
+$usedFiles = [];
+$fileFor = function (string $p) use ($ws, &$usedFiles): string {
+    $name = trim($p, '/') ?: 'index';
+    for ($n = 2, $try = $name; isset($usedFiles[strtolower($try)]); $n++) $try = "$name~$n";
+    $usedFiles[strtolower($try)] = true;
+    return $ws['content'] . '/pages/' . $try . '.html';
+};
 $kindOf = function (string $cls): string {
     $h = fn($w) => (bool)preg_match("/\\b$w\\b/", $cls);
     return $h('single-post') ? 'post' : ($h('page') && !$h('archive') && !$h('blog') ? 'page'
