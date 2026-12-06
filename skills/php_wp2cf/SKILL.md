@@ -130,7 +130,7 @@ raw HTML, verify and compare results.
 - Subdirectory installs (example.com/blog/) export fine, but serving under a sub-path needs a Worker route like
   `example.com/blog/*` instead of a custom domain.
 - If the REST API is blocked, only the crawl is used (less metadata: no dates/categories in frontmatter).
-- Verified on one Bricks/WooCommerce site (otimo.vn). Sample: 100% coverage, 0% visual diff. Full run: 209 pages (111 posts,
+- Verified on one Bricks/WooCommerce site. Sample: 100% coverage, 0% visual diff. Full run: 209 pages (111 posts,
   31 pages; 1 REST item was not crawled and not looked into), 100% coverage, 3,635 assets, average visual diff under 2%; every
   remaining broken link also 404s on the old site; 3 PDFs over 25 MB stay on the origin. One low-traffic page
   (`/no-access/`, a Download Monitor gate page) still differs by 8-14%: the new page repeats
