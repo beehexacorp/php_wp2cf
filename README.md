@@ -13,7 +13,7 @@ It is also a [Claude Code](https://claude.com/claude-code) skill, so an AI agent
 | What | Name |
 | :-- | :-- |
 | Command line | `wp2cf` |
-| Composer package | `beehexacorp/wp2cf` |
+| Composer package | `beehexa/wp2cf` |
 | Claude Code skill | `php_wp2cf` (type `/php_wp2cf <url>`) |
 | Repository | `beehexacorp/php_wp2cf` |
 
@@ -38,7 +38,7 @@ Cloudflare Workers cannot run PHP, so the migrated site is static HTML. PHP is o
 
 ```bash
 # Composer
-composer global require beehexacorp/wp2cf
+composer global require beehexa/wp2cf
 wp2cf help
 
 # From source

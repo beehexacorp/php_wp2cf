@@ -1,5 +1,5 @@
 {
-    "name": "beehexacorp/wp2cf",
+    "name": "beehexa/wp2cf",
     "description": "Migrate a public WordPress site to a static site on Cloudflare Workers, pipeline written in PHP (survey, export, build, verify, visual compare, deploy). Also a Claude Code skill.",
     "type": "library",
     "keywords": ["wordpress", "static-site", "cloudflare", "cloudflare-workers", "migration", "claude-code", "skill"],
