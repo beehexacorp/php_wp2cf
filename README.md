@@ -17,7 +17,7 @@ Cloudflare Workers cannot run PHP, so the migrated site is static HTML. PHP is o
 
 ## Installation
 
-The Composer package `beehexacorp/wp2cf` is not on Packagist yet, so install from source:
+The Composer package `beehexa/wp2cf` is not on Packagist yet, so install from source:
 
 ```bash
 git clone https://github.com/beehexacorp/php_wp2cf.git
@@ -37,7 +37,7 @@ The agent instructions are in [`skills/php_wp2cf/SKILL.md`](skills/php_wp2cf/SKI
 | What | Name |
 | :-- | :-- |
 | Command line | `wp2cf` |
-| Composer package | `beehexacorp/wp2cf` |
+| Composer package | `beehexa/wp2cf` |
 | Claude Code skill | `php_wp2cf` (type `/php_wp2cf <url>`) |
 | Repository | `beehexacorp/php_wp2cf` |
 
