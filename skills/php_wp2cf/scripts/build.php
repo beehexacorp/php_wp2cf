@@ -25,7 +25,7 @@ usort($items, fn($x, $y) => strcmp($x['permalink'], $y['permalink']));
 
 // most used shell — for pages that have none (404, new pages)
 $counts = [];
-foreach ($items as $i) if (!empty($i['shell'])) $counts[$i['shell']] = ($counts[$i['shell']] ?? 0) + 1;
+foreach ($items as $i) if (!empty($i['shell']) && isset($shells[$i['shell']])) $counts[$i['shell']] = ($counts[$i['shell']] ?? 0) + 1;
 arsort($counts);
 $defaultShell = $counts ? $shells[array_key_first($counts)] : ['before' => '', 'after' => ''];
 
@@ -39,12 +39,28 @@ function mark_current(string $html, string $permalink): string {
 $frag = fn(?array $ids) => implode("\n", array_map(fn($id) => $fragments[$id] ?? '', $ids ?? []));
 $attr = fn(string $s) => str_replace(['&', '"', '<', '>'], ['&amp;', '&quot;', '&lt;', '&gt;'], $s);
 
+/** Extra attributes of <html>/<body> (dir="rtl", class="no-js", data-theme…) after the main one, `$skip` excluded. */
+function extra_attrs(?array $attrs, string $skip, callable $attr): string {
+    $o = '';
+    foreach ($attrs ?? [] as $k => $v) if ($k !== $skip && preg_match('/^[^\s"\'<>\/=]+$/', (string)$k)) $o .= ' ' . $k . '="' . $attr((string)$v) . '"';
+    return $o;
+}
+
 function render(array $it, array $site, array $shells, array $defaultShell, callable $frag, callable $attr, bool $preview): string {
     $shell = !empty($it['fullBody']) ? ['before' => '', 'after' => '']
         : ((!empty($it['shell']) && isset($shells[$it['shell']])) ? $shells[$it['shell']] : $defaultShell);
     $title = esc_html($it['title'] ?? '');
-    $fill = fn(string $h) => str_replace('<!--WP2CF-TITLE-->', $title, mark_current($h, $it['permalink']));
-    $html = $fill($shell['before']) . $it['body'] . $fill($shell['after']);
+    // /__wp2cf-self__ = "this page's own path" in a form action of the shared chrome (export normalizes it)
+    $fill = fn(string $h) => str_replace('/__wp2cf-self__', $it['permalink'], str_replace('<!--WP2CF-TITLE-->', $title, mark_current($h, $it['permalink'])));
+    if (!empty($shell['parts'])) {
+        // multi-slot shell: several content slots, their bodies joined by SLOT_MARK in the page file; a body without the marker
+        // (404, new pages) goes into the shell's main slot
+        $n = count($shell['parts']) - 1;
+        $slots = str_contains($it['body'], SLOT_MARK) ? explode(SLOT_MARK, $it['body'])
+            : array_map(fn($i) => $i === ($shell['main'] ?? 0) ? $it['body'] : '', range(0, $n - 1));
+        $html = '';
+        foreach ($shell['parts'] as $i => $part) $html .= $fill($part) . ($slots[$i] ?? '');
+    } else $html = $fill($shell['before']) . $it['body'] . $fill($shell['after']);
     // Old query URLs of this page (/blogs/?query-9-page=2, /?p=12): a static host serves this page for them, so send
     // the visitor to where that content lives now. Keys = content params only, sorted (see lib/util.php).
     $alias = '';
@@ -53,9 +69,10 @@ function render(array $it, array $site, array $shells, array $defaultShell, call
         $alias = '<script id="wp2cf-query-alias">(function(m){var q=location.search.slice(1).split(\'&\').filter(function(x){return /^(query-\\d+-page|paged|page|page_id|p|cat|tag|author|m|year|monthnum|day|cpage|e-page-[\\w-]+|product-page)=[\\w-]+$/.test(x)}).sort().join(\'&\');if(q&&m[q])location.replace(m[q]+location.hash)})(' . $json . ')</script>';
     }
     $seo = !empty($it['seo']) ? $it['seo'] : '<title>' . esc_html($it['title'] ?? $site['name']) . '</title>';
-    return '<!doctype html>' . "\n" . '<html lang="' . $attr($it['lang'] ?? $site['lang'] ?? 'en') . "\">\n<head>\n<meta charset=\"utf-8\" />\n"
+    return '<!doctype html>' . "\n" . '<html lang="' . $attr($it['lang'] ?? $site['lang'] ?? 'en') . '"' . extra_attrs($it['htmlAttrs'] ?? null, 'lang', $attr) . ">\n<head>\n<meta charset=\"utf-8\" />\n"
         . ($alias ? $alias . "\n" : '') . ($preview ? "<meta name=\"robots\" content=\"noindex, nofollow\" />\n" : '')
-        . $seo . "\n" . $frag($it['head'] ?? null) . "\n</head>\n<body class=\"" . $attr($it['bodyClass'] ?? '') . "\">\n"
+        . $seo . "\n" . '<link rel="alternate" type="application/rss+xml" title="' . $attr((string)$site['name']) . '" href="/feed.xml" />' . "\n"
+        . $frag($it['head'] ?? null) . "\n</head>\n<body class=\"" . $attr($it['bodyClass'] ?? '') . '"' . extra_attrs($it['bodyAttrs'] ?? null, 'class', $attr) . ">\n"
         . $html . "\n" . $frag($it['foot'] ?? null) . "\n</body>\n</html>\n";
 }
 
@@ -91,9 +108,11 @@ write_file($dist . '/sitemap.xml', "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n
 // feed.xml: 20 newest posts
 $posts = array_values(array_filter($items, fn($i) => ($i['kind'] ?? '') === 'post' && !empty($i['date'])));
 usort($posts, fn($x, $y) => strcmp($y['date'], $x['date']));
-$entries = array_map(function ($p) use ($absUrl) {
+$entries = array_map(function ($p) use ($absUrl, $site) {
     $l = $absUrl($p['permalink']);
-    return '<item><title>' . esc_html($p['title'] ?? '') . "</title><link>$l</link><guid>$l</guid><pubDate>" . gmdate('D, d M Y H:i:s', strtotime($p['date'])) . ' GMT</pubDate><description>' . esc_html($p['excerpt'] ?? '') . '</description></item>';
+    // WordPress feeds identify items by the post id; keeping it stops feed readers / RSS-to-email from re-sending every post
+    $guid = !empty($p['id']) ? '<guid isPermaLink="false">' . esc_html($site['origin'] . $site['basePath'] . '?p=' . $p['id']) . '</guid>' : "<guid>$l</guid>";
+    return '<item><title>' . esc_html($p['title'] ?? '') . "</title><link>$l</link>$guid<pubDate>" . gmdate('D, d M Y H:i:s', strtotime($p['date'])) . ' GMT</pubDate><description>' . esc_html($p['excerpt'] ?? '') . '</description></item>';
 }, array_slice($posts, 0, 20));
 write_file($dist . '/feed.xml', "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rss version=\"2.0\"><channel><title>" . esc_html($site['name']) . '</title><link>' . esc_html(rtrim($site['origin'], '/') . $site['basePath']) . '</link><description>' . esc_html($site['description'] ?? '') . "</description>\n" . implode("\n", $entries) . "\n</channel></rss>\n");
 

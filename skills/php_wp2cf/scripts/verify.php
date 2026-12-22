@@ -3,6 +3,8 @@
 // Checks: every crawled URL + every old-sitemap URL is served (file or redirect), internal links/assets resolve,
 // Workers static-asset limits. Writes migration/verify.json; exit 1 if any old URL would 404.
 // --strict-links: broken internal links/assets also fail (deploy.sh uses it for production).
+// --allow-partial: a deliberately capped crawl (--max-pages) is not an error, only a warning. For preview deploys; every URL that was
+// not exported must still be served or redirected (e.g. to the old site), or the check fails as usual.
 declare(strict_types=1);
 require __DIR__ . '/../lib/util.php';
 ini_set('memory_limit', '2G');
@@ -45,7 +47,7 @@ $hosts = $survey['hosts'] ?? [];
 $origin = $survey['origin'] ?? 'https://example.invalid';
 // pages that were already gone on the old site (listed in its sitemap, but 404/410 when crawled)
 $goneOnOld = [];
-foreach ($crawl['failures'] ?? [] as [$p, $s]) if ($s === 404 || $s === 410) $goneOnOld[$p] = true;
+foreach ($crawl['failures'] ?? [] as [$p, $s]) if ($s === 404 || $s === 410 || $s === 'redirect-loop') $goneOnOld[$p] = true;
 // sample runs only promise their 3 target pages
 if (!empty($crawl['sample'])) $oldPaths = array_values(array_filter($crawl['sample']['targets'], fn($p) => isset($crawl['pages'][$p])));
 else $oldPaths = array_values(array_unique(array_filter(
@@ -82,20 +84,21 @@ foreach (array_unique($oldQueries) as $from) {
 $broken = []; $queryLinks = [];
 foreach ($files as $f => $_) {
     if (!str_ends_with($f, '.html')) continue;
-    $html = (string)file_get_contents($dist . $f);
+    // Drop HTML comments: a commented-out <script src>/<link> is not a live link, so it is not a broken one.
+    $html = preg_replace('/<!--.*?-->/s', '', (string)file_get_contents($dist . $f)) ?? '';
     $pageUrl = rtrim($origin, '/') . preg_replace('#index\.html$#', '', $f);
     if (preg_match_all('/<a\s[^>]*?href=["\']([^"\']*\?[^"\']*)["\']/', $html, $mq)) foreach ($mq[1] as $href) {
         $q = query_path(str_replace('&amp;', '&', $href), $pageUrl, $hosts);
         if (!$q || (($al = $aliases($q['base'])[$q['key']] ?? null) && $served($al))) continue;
-        if (count($queryLinks[$q['from']] ?? []) < 3) $queryLinks[$q['from']][] = $f;
+        if (!in_array($f, $queryLinks[$q['from']] ?? [], true) && count($queryLinks[$q['from']] ?? []) < 3) $queryLinks[$q['from']][] = $f;
     }
-    preg_match_all('/(?:href|src|data-src|poster)=["\'](\/(?!\/)[^"\'#?\s]*)|srcset=["\']([^"\']+)["\']|url\((?:[\'"]?)(\/(?!\/)[^\'")?#]+)/', $html, $mm, PREG_SET_ORDER);
+    preg_match_all('/(?:href|src|data-src|poster)=["\'](\/(?!\/)[^"\'#? \t\n\r\f\v]*)|srcset=["\']([^"\']+)["\']|url\((?:[\'"]?)(\/(?!\/)[^\'")?#]+)/', $html, $mm, PREG_SET_ORDER);
     foreach ($mm as $m) {
         $targets = !empty($m[2]) ? array_values(array_filter(array_map(fn($s) => preg_split('/\s+/', trim($s))[0], explode(',', $m[2])), fn($s) => str_starts_with($s, '/') && !str_starts_with($s, '//'))) : [($m[1] ?? '') ?: ($m[3] ?? '')];
         foreach ($targets as $t) {
             $t = rawurldecode(str_replace('&amp;', '&', $t));
             if ($t === '' || $served($t)) continue;
-            if (count($broken[$t] ?? []) < 3) $broken[$t][] = $f;
+            if (!in_array($f, $broken[$t] ?? [], true) && count($broken[$t] ?? []) < 3) $broken[$t][] = $f;
         }
     }
 }
@@ -103,12 +106,10 @@ foreach ($files as $f => $_) {
 foreach ($files as $f => $_) {
     if (!str_ends_with($f, '.css')) continue;
     $css = (string)file_get_contents($dist . $f);
-    preg_match_all('/url\(\s*[\'"]?([^\'")]+)[\'"]?\s*\)/', $css, $mm);
-    foreach ($mm[1] as $u) {
-        $u = trim($u);
-        if (str_starts_with($u, 'data:') || preg_match('#^(https?:)?//#', $u) || str_starts_with($u, '#')) continue;
+    foreach (css_refs($css) as $u) {
+        if (preg_match('#^(https?:)?//#', $u)) continue;
         $t = preg_split('/[?#]/', norm_path(str_starts_with($u, '/') ? $u : dirname($f) . '/' . $u))[0];
-        if (!$served($t) && count($broken[$t] ?? []) < 3) $broken[$t][] = $f;
+        if (!$served($t) && !in_array($f, $broken[$t] ?? [], true) && count($broken[$t] ?? []) < 3) $broken[$t][] = $f;
     }
 }
 $empty = array_keys(array_filter($files, fn($s, $f) => $s === 0 && preg_match(ASSET_EXT_RE, $f), ARRAY_FILTER_USE_BOTH)); // a 0-byte image/CSS/JS is a failed download
@@ -126,7 +127,9 @@ $result = [
     'emptyFiles' => array_slice($empty, 0, 100), 'distFiles' => count($files), 'fileLimitOk' => count($files) <= 20000, 'filesOver25MB' => $big,
     'assetsLeftOnOrigin' => array_column(array_filter($assetsJson['problems'], fn($p) => $p['status'] === 'too-large'), 'path'),
     'pagesWithForms' => count($formsPages), 'redirects' => count($redirects),
+    'partial' => !empty($a['allow-partial']) && !empty($crawl['truncated']),
 ];
 write_json($ws['root'] . '/migration/verify.json', $result);
 echo json_encode([...$result, 'missingOld' => array_slice($result['missingOld'], 0, 20), 'brokenSample' => array_slice($result['brokenSample'], 0, 20)], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES), "\n";
-exit($missingOld || $queryLinks || (!empty($a['strict-links']) && $broken) || $empty || ($crawl['truncated'] ?? 0) || $big || !$result['fileLimitOk'] ? 1 : 0);
+if ($result['partial']) fwrite(STDERR, "verify: partial export allowed: {$crawl['truncated']} URLs were not crawled; they must redirect before go-live (not a production-ready result)\n");
+exit($missingOld || (empty($crawl['sample']) && $queryLinks) || (!empty($a['strict-links']) && $broken) || $empty || (($crawl['truncated'] ?? 0) && empty($a['allow-partial'])) || $big || !$result['fileLimitOk'] ? 1 : 0);

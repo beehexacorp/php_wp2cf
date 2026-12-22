@@ -1,0 +1,33 @@
+{
+  "_comment": "Third-party embeds survey.mjs recognises. hosts: script/iframe/form-action hostnames (subdomains match). patterns: regexes tested against inline script text. selectors: CSS selectors on the rendered HTML. kind: form | scheduler. Anything off-origin that matches nothing here is reported as unclassified. Add a provider = add one entry.",
+  "providers": [
+    { "name": "HubSpot", "kind": "form", "hosts": ["js.hsforms.net", "forms.hsforms.com", "hsforms.com", "meetings.hubspot.com"], "patterns": ["hbspt\\.forms\\.create"], "selectors": [".hs-form", ".hbspt-form", ".meetings-iframe-container"] },
+    { "name": "Typeform", "kind": "form", "hosts": ["embed.typeform.com", "typeform.com"], "patterns": [], "selectors": ["[data-tf-live]", "[data-tf-widget]"] },
+    { "name": "Jotform", "kind": "form", "hosts": ["jotform.com", "form.jotform.com", "jotfor.ms"], "patterns": [], "selectors": [] },
+    { "name": "Marketo", "kind": "form", "hosts": ["mktoresp.com", "marketo.com"], "patterns": ["MktoForms2"], "selectors": [".mktoForm"] },
+    { "name": "Pardot", "kind": "form", "hosts": ["pardot.com", "go.pardot.com"], "patterns": [], "selectors": [] },
+    { "name": "Calendly", "kind": "scheduler", "hosts": ["assets.calendly.com", "calendly.com"], "patterns": ["Calendly\\.initInlineWidget"], "selectors": [".calendly-inline-widget"] },
+    { "name": "Cal.com", "kind": "scheduler", "hosts": ["cal.com", "app.cal.com"], "patterns": [], "selectors": [] },
+    { "name": "Acuity Scheduling", "kind": "scheduler", "hosts": ["acuityscheduling.com", "app.acuityscheduling.com"], "patterns": [], "selectors": [] },
+    { "name": "Mailchimp", "kind": "form", "hosts": ["list-manage.com", "chimpstatic.com"], "patterns": [], "selectors": ["#mc_embed_signup"] },
+    { "name": "Google Forms", "kind": "form", "hosts": ["docs.google.com", "forms.gle"], "patterns": [], "selectors": ["iframe[src*='/forms/d/']"] },
+    { "name": "Tally", "kind": "form", "hosts": ["tally.so"], "patterns": [], "selectors": [] },
+    { "name": "Airtable", "kind": "form", "hosts": ["airtable.com"], "patterns": [], "selectors": [] },
+    { "name": "Formstack", "kind": "form", "hosts": ["formstack.com"], "patterns": [], "selectors": [] },
+    { "name": "Wufoo", "kind": "form", "hosts": ["wufoo.com"], "patterns": [], "selectors": [] },
+    { "name": "Zoho Forms", "kind": "form", "hosts": ["zohopublic.com", "forms.zohopublic.com"], "patterns": [], "selectors": [] },
+    { "name": "Kit (ConvertKit)", "kind": "form", "hosts": ["convertkit.com", "kit.com", "ck.page"], "patterns": [], "selectors": [] },
+    { "name": "Klaviyo", "kind": "form", "hosts": ["klaviyo.com", "static.klaviyo.com"], "patterns": [], "selectors": [".klaviyo-form"] },
+    { "name": "ActiveCampaign", "kind": "form", "hosts": ["activehosted.com", "activecampaign.com"], "patterns": [], "selectors": ["._form"] },
+    { "name": "Formspree", "kind": "form", "hosts": ["formspree.io"], "patterns": [], "selectors": [] },
+    { "name": "Salesforce Web-to-Lead", "kind": "form", "hosts": ["salesforce.com", "webto.salesforce.com"], "patterns": [], "selectors": [] }
+  ],
+  "ignore": [
+    "google-analytics.com", "googletagmanager.com", "analytics.google.com", "doubleclick.net", "googleadservices.com",
+    "fonts.googleapis.com", "fonts.gstatic.com", "gstatic.com", "googleapis.com", "ajax.googleapis.com",
+    "youtube.com", "youtube-nocookie.com", "player.vimeo.com", "vimeo.com", "w.org", "wp.com", "wordpress.com", "gravatar.com",
+    "jsdelivr.net", "cdnjs.cloudflare.com", "unpkg.com", "cloudflare.com", "bootstrapcdn.com", "fontawesome.com",
+    "facebook.net", "facebook.com", "connect.facebook.net", "twitter.com", "platform.twitter.com", "linkedin.com", "snap.licdn.com",
+    "hotjar.com", "clarity.ms", "recaptcha.net", "google.com", "gmpg.org", "schema.org"
+  ]
+}
