@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Deploy a wp2cf workspace. Usage: deploy.sh <workspace> preview|production [extra wrangler args, e.g. --dry-run]
 #   preview    → Worker <name>-preview on <name>-preview.<your-subdomain>.workers.dev, noindex (no DNS change)
+#   WP2CF_ALLOW_PARTIAL=1 (preview only): a crawl capped on purpose with --max-pages is a warning, not a failure
 #   production → Worker <name>; only after the site owner approves. Add custom-domain routes to wrangler.jsonc first.
 # Auth: CLOUDFLARE_API_TOKEN (+ CLOUDFLARE_ACCOUNT_ID if the token sees several accounts), or `npx wrangler login`.
 # wrangler is the one Node tool needed (Cloudflare ships no PHP deploy tool); npx fetches it on first use.
@@ -13,6 +14,7 @@ cd "$WS"
 php "$B/scaffold.php" --out . > migration/scaffold.json   # refresh wrangler.jsonc (preview domain from config)
 if [ "$TARGET" = preview ]; then php "$B/build.php" --out . --preview > /dev/null; else php "$B/build.php" --out . > /dev/null; fi
 STRICT=(); [ "$TARGET" = production ] && STRICT=(--strict-links)  # broken internal links block production only
+[ "$TARGET" = preview ] && [ "${WP2CF_ALLOW_PARTIAL:-}" = 1 ] && STRICT=(--allow-partial)  # preview only: never for production
 php "$B/verify.php" --out . ${STRICT[@]+"${STRICT[@]}"} > /dev/null || { echo "verify failed — fix before deploying (see migration/verify.json)"; exit 1; }
 export NODE_OPTIONS="${NODE_OPTIONS:-} --dns-result-order=ipv4first"
 if [ "$TARGET" = preview ]; then

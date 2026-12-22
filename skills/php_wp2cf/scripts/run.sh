@@ -29,11 +29,28 @@ php "$B/build.php" --out "$WS" > "$WS/migration/build.log" 2>&1 || { tail -30 "$
 php "$B/verify.php" --out "$WS" > /dev/null || echo "[wp2cf] verify reported problems (migration/verify.json)"
 
 if [ "${WP2CF_NO_COMPARE:-}" != 1 ]; then
-  PORT=$(( 8800 + RANDOM % 100 ))
+  # a port the OS says is free (a random 8800+N collides with another workspace's server)
+  PORT=$(php -r '$s=stream_socket_server("tcp://127.0.0.1:0"); echo parse_url(stream_socket_get_name($s,false),PHP_URL_PORT);')
   (cd "$WS/dist" && exec php -S 127.0.0.1:$PORT > "$WS/migration/php-server.log" 2>&1) & SRV=$!
   trap 'kill $SRV 2>/dev/null || true' EXIT
-  for i in $(seq 1 30); do curl -s -o /dev/null "http://127.0.0.1:$PORT/" && break; sleep 1; done
-  php "$B/compare.php" --out "$WS" --target "http://127.0.0.1:$PORT" --n 12 > /dev/null || echo "[wp2cf] compare failed or skipped (see output above)"
+  READY=""
+  for i in $(seq 1 30); do
+    kill -0 $SRV 2>/dev/null || break   # our server died: whatever answers on the port is not it
+    curl -s -o /dev/null "http://127.0.0.1:$PORT/" && { READY=1; break; }; sleep 1
+  done
+  if [ -z "$READY" ]; then
+    echo "[wp2cf] local server did not start on port $PORT, visual compare skipped (see $WS/migration/php-server.log)"
+  else
+    run_compare() { php "$B/compare.php" --out "$WS" --target "http://127.0.0.1:$PORT" --n 12 > /dev/null 2> "$WS/migration/compare.err"; }
+    if ! run_compare; then
+      # Playwright found but its browser is missing or outdated: install Chromium once, retry
+      if grep -q "playwright install" "$WS/migration/compare.err" 2>/dev/null; then
+        echo "[wp2cf] Chromium for Playwright is missing - installing it once"
+        npx --yes playwright install chromium >> "$WS/migration/compare.err" 2>&1 || true
+        run_compare || { echo "[wp2cf] compare failed, see $WS/migration/compare.err"; tail -5 "$WS/migration/compare.err" >&2; }
+      else echo "[wp2cf] compare failed or skipped, see $WS/migration/compare.err"; tail -5 "$WS/migration/compare.err" >&2; fi
+    fi
+  fi
   kill $SRV 2>/dev/null || true
 fi
 

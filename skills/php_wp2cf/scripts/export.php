@@ -1,5 +1,5 @@
 <?php
-// Step 2 — export. Usage: php export.php --out <workspace> [--sample] [--max-pages 5000] [--concurrency 6] [--no-crawl]
+// Step 2 — export. Usage: php export.php --out <workspace> [--sample] [--max-pages 5000] [--max-paginate N] [--concurrency 6] [--no-crawl]
 // --sample: only 3 pages (homepage, one content page, one listing page) — a quick demo of the migrated site.
 // REST metadata + crawl of every public URL. Each URL becomes content/pages/<path>.html = frontmatter (metadata,
 // SEO head, shell + fragment ids) + the page's main content HTML. Theme chrome (header/sidebar/footer) is
@@ -7,6 +7,7 @@
 declare(strict_types=1);
 require __DIR__ . '/../lib/util.php';
 require __DIR__ . '/../lib/assets.php';
+require __DIR__ . '/../lib/forms.php';
 ini_set('memory_limit', '2G');
 
 $a = cli_args();
@@ -18,7 +19,14 @@ if (($survey['isWordPress'] ?? true) === false) fail("not a WordPress site (see 
 $MAX = (int)($a['max-pages'] ?? 5000);
 $CONC = (int)($a['concurrency'] ?? 6);
 if ($MAX < 1 || $CONC < 1) fail('--max-pages and --concurrency must be at least 1', 2);
-$SAMPLE = !empty($a['sample']);
+// --max-paginate N: do not follow /page/N/ above N (0 = off). Some themes (Houzez agency/agent pages) answer 200 for ANY page
+// number with a "next" link, which makes the crawl endless; the skipped pages redirect to their base page.
+$MAX_PAGINATE = (int)($a['max-paginate'] ?? 0);
+if ($MAX_PAGINATE < 0) fail('--max-paginate must be 0 (off) or a positive number', 2);
+const PAGINATED = '#^(.*/)page/(\d+)/?$#';
+$crawlFile = $ws['root'] . '/migration/crawl.json';
+$crawl = !empty($a['no-crawl']) ? read_json($crawlFile) : null;
+$SAMPLE = is_sample_run($a, $crawl);
 $origin = $survey['origin'];
 $hosts = $survey['hosts'];
 $inputUrl = str_starts_with($survey['input'], 'http') ? $survey['input'] : 'https://' . $survey['input'];
@@ -26,8 +34,9 @@ $inputUrl = str_starts_with($survey['input'], 'http') ? $survey['input'] : 'http
 // redirects elsewhere, e.g. / → /en/, keeps the root of the URL as typed)
 $typedPath = parse_url($inputUrl, PHP_URL_PATH) ?: '/';
 if (!str_ends_with($typedPath, '/') && parse_url($survey['homeUrl'] ?? '', PHP_URL_PATH) === "$typedPath/") $inputUrl = $survey['homeUrl'];
-$basePath = preg_replace('#[^/]*$#', '', parse_url($inputUrl, PHP_URL_PATH) ?: '/') ?: '/';
+$basePath = base_path_of($inputUrl); // example.com/blog (no trailing slash) is the /blog/ subdirectory
 $assets = new Assets($origin, $hosts, $ws['public'], 8, $basePath);
+$formRegistry = new FormRegistry();
 
 // ---------- 1. REST metadata ----------
 $restUrl = function (string $route, string $q = '') use ($survey, $origin): ?string {
@@ -52,13 +61,24 @@ $meta = [];   // path => REST record
 $terms = ['categories' => [], 'tags' => [], 'authors' => []];
 $mediaById = [];
 $itemFields = 'id,type,date,date_gmt,modified,modified_gmt,slug,status,link,title,excerpt,author,featured_media,categories,tags,parent,menu_order,template,comment_status';
-$addMeta = function (array $items, string $restBase) use (&$meta, $origin, $hosts) { foreach ($items as $it) if (!empty($it['link']) && ($p = site_path($it['link'], $origin, $hosts))) $meta[$p] = $it + ['rest_base' => $restBase]; };
+$addMeta = function (array $items, string $restBase) use (&$meta, $origin, $hosts) {
+    foreach ($items as $it) {
+        $p = !empty($it['link']) ? rest_record_path($it['link'], $origin, $hosts) : null;
+        if ($p !== null && !(isset($meta[$p]) && ($meta[$p]['type'] ?? null) !== ($it['type'] ?? null))) $meta[$p] = $it + ['rest_base' => $restBase];
+    }
+};
 $addMedia = function (array $list) use (&$mediaById, $assets, $origin, $hosts) { foreach ($list as $m) { $mediaById[$m['id']] = ['src' => site_path($m['source_url'], $origin, $hosts) ?? $m['source_url'], 'alt' => $m['alt_text'] ?? '']; $assets->collect(json_encode($m, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE), $origin); } };
 if ($survey['rest'] && !$SAMPLE) {
+    $inSitemap = array_flip($survey['sitemapPaths'] ?? []);
     foreach ($survey['types'] as $t) {
         $n = $survey['counts'][$t['rest_base']] ?? null;
-        if (!is_int($n) || $n <= 0) continue;
+        if (!is_int($n) || $n <= 0 || is_private_type($t['slug'] ?? '')) continue;
         $items = $restAll("/wp/v2/{$t['rest_base']}", $itemFields);
+        // a custom type none of whose records is in the sitemap is internal (its links answer 500)
+        if (!in_array($t['slug'] ?? '', ['post', 'page'], true) && $inSitemap
+            && !array_filter($items, fn($it) => !empty($it['link']) && isset($inSitemap[rest_record_path($it['link'], $origin, $hosts) ?? "\0"]))) {
+            logmsg("REST {$t['rest_base']}: " . count($items) . ' skipped (not in the sitemap, not a public type)'); continue;
+        }
         logmsg("REST {$t['rest_base']}: " . count($items));
         $addMeta($items, $t['rest_base']);
     }
@@ -78,14 +98,13 @@ if ($survey['rest'] && !$SAMPLE) {
 }
 
 // ---------- 2. Crawl (raw HTML kept in migration/raw → rerun later steps with --no-crawl) ----------
-$crawlFile = $ws['root'] . '/migration/crawl.json';
-$crawl = !empty($a['no-crawl']) ? read_json($crawlFile) : null;
 if (!$crawl) {
     $SKIP = '#^/(wp-admin|wp-login\.php|wp-json|xmlrpc\.php|wp-cron\.php|wp-signup\.php|wp-activate\.php|cgi-bin)|/(feed|trackback)/?$|/amp/?$#';
-    $queue = []; $seen = []; $truncated = 0; $queries = [];
-    $enqueue = function (?string $p) use (&$queue, &$seen, &$truncated, $basePath, $SKIP, $assets, $MAX) {
+    $queue = []; $seen = []; $truncated = 0; $queries = []; $skippedPaginate = [];
+    $enqueue = function (?string $p) use (&$queue, &$seen, &$truncated, &$skippedPaginate, $basePath, $SKIP, $assets, $MAX, $MAX_PAGINATE) {
         if (!$p || isset($seen[$p])) return;
         if (!str_starts_with($p, $basePath) || preg_match($SKIP, $p) || $assets->isAsset($p)) return;
+        if ($MAX_PAGINATE && preg_match(PAGINATED, $p, $pm) && (int)$pm[2] > $MAX_PAGINATE) { $seen[$p] = true; $skippedPaginate[] = [$p, $pm[1]]; return; }
         if (count($seen) >= $MAX) { $truncated++; return; }
         $seen[$p] = true; $queue[] = $p;
     };
@@ -106,19 +125,41 @@ if (!$crawl) {
         $contentPicks = array_slice($content ?: array_values(array_filter($fromSitemap, fn($p) => !$isListing($p))), 0, 2);
         $catLinks = array_values(array_filter(array_map(fn($c) => site_path($c['link'], $origin, $hosts), $terms['categories'])));
         $listingPicks = array_slice($catLinks ?: array_values(array_filter($fromSitemap, $isListing)), 0, 2);
-        if (!$listingPicks && $content) $listingPicks[] = "{$basePath}page/2/";
+        if (!$listingPicks) {
+            // no REST terms and no taxonomy sitemap (REST blocked, sitemaps for posts/pages only): take a listing linked from the
+            // homepage or the content page — a category/tag/author archive first, else the posts page under a usual name
+            $POSTS_PAGE = '#^/(blogs?|news|articles|insights|journal|posts|stories|updates|magazine)/?$#i';
+            $linked = [];
+            foreach (array_filter([$basePath, $contentPicks[0] ?? null]) as $p) {
+                $res = http_get($origin . implode('/', array_map('rawurlencode', explode('/', $p))), ['tries' => 2]);
+                $html = $res['ok'] ? $res['body'] : '';
+                preg_match_all('/href=["\']([^"\'#?]+)["\']/', $html, $hm);
+                foreach ($hm[1] as $h) {
+                    $l = site_path(str_replace('&amp;', '&', $h), $origin, $hosts);
+                    if ($l !== null && str_starts_with($l, $basePath) && $l !== $basePath && !$assets->isAsset($l) && !preg_match($SKIP, $l)) $linked[] = (str_ends_with($l, '/') || preg_match('/\.\w+$/', $l)) ? $l : "$l/";
+                }
+            }
+            $found = array_values(array_filter(array_unique($linked), fn($l) => !in_array($l, $contentPicks, true)));
+            $listingPicks = array_slice([...array_filter($found, $isListing), ...array_filter($found, fn($l) => preg_match($POSTS_PAGE, substr($l, strlen($basePath) - 1)))], 0, 2);
+        }
+        if (!$listingPicks && $contentPicks) $listingPicks[] = "{$basePath}page/2/";
         $crawl['sample'] = ['targets' => array_values(array_filter([$basePath, $contentPicks[0] ?? null, $listingPicks[0] ?? null])), 'references' => array_values(array_filter([$contentPicks[1] ?? null, $listingPicks[1] ?? null]))];
         logmsg('sample: ' . implode(' , ', $crawl['sample']['targets']) . ' (refs: ' . (implode(' , ', $crawl['sample']['references']) ?: 'none') . ')');
         foreach ([...$crawl['sample']['targets'], ...$crawl['sample']['references']] as $p) $enqueue($p);
     } else {
         $enqueue($basePath);
-        foreach (array_keys($meta) as $p) $enqueue($p);
+        // With a small --max-pages the first URLs queued are the ones exported, so take them round-robin across content types
+        // (pages, properties, agencies, categories, …) instead of all pages first: a capped run then still covers every template.
+        $typeGroups = [];
+        foreach ($meta as $p => $m) $typeGroups[$m['rest_base']][] = $p;
+        foreach (['categories', 'tags', 'authors'] as $k) $typeGroups["term:$k"] = array_map(fn($t) => site_path($t['link'], $origin, $hosts), $terms[$k]);
+        $lists = array_values($typeGroups);
+        for ($i = 0; array_filter($lists, fn($l) => $i < count($l)); $i++) foreach ($lists as $l) if ($i < count($l)) $enqueue($l[$i]);
         foreach ($survey['sitemapPaths'] ?? [] as $p) $enqueue($p);
         foreach ($survey['sitemapQueries'] ?? [] as $u) $enqueueQuery(query_path($u, $origin, $hosts));
-        foreach ([...$terms['categories'], ...$terms['tags'], ...$terms['authors']] as $t) $enqueue(site_path($t['link'], $origin, $hosts));
     }
     @mkdir($ws['raw'], 0777, true);
-    $done = 0;
+    $done = 0; $nitroBypassed = 0;
     while ($queue) {
         $batch = $queue; $queue = [];
         foreach (array_chunk($batch, 60) as $chunk) {
@@ -127,7 +168,7 @@ if (!$crawl) {
             $res = http_many($urls, $CONC, 3);
             foreach ($chunk as $p) {
                 $r = $res[$p]; $old = $queries[$p] ?? $p; $url = $urls[$p];
-                if ($r['status'] === 0) { $crawl['failures'][] = [$old, 'error']; continue; }
+                if ($r['status'] === 0) { $crawl['failures'][] = [$old, !empty($r['redirect_loop']) ? 'redirect-loop' : 'error']; continue; }
                 $finalPath = site_path($r['url'], $origin, $hosts);
                 $finalQ = query_path($r['url'], $origin, $hosts);
                 $finalOld = $finalQ ? $finalQ['from'] : $finalPath;
@@ -139,6 +180,15 @@ if (!$crawl) {
                 if (!$r['ok']) { $crawl['failures'][] = [$old, $r['status']]; continue; }
                 if (!str_contains($r['headers']['content-type'] ?? '', 'text/html')) continue;
                 $html = $r['body'];
+                // NitroPack serves a rewritten page (lazy media, delayed scripts, device-specific CSS); ?nonitro=1 returns the original page
+                // (wp2cf PR #81, not yet merged)
+                if (preg_match('/\bNPRL\b|nitrocdn\.com/', $html)) {
+                    $pu = $r['url'] . (str_contains($r['url'], '?') ? '&' : '?') . 'nonitro=1';
+                    if (preg_match('/[?&]nonitro=[^&#]*/', $r['url'])) $pu = preg_replace('/([?&])nonitro=[^&#]*/', '$1nonitro=1', $r['url']);
+                    $plain = http_get($pu, ['tries' => 2]);
+                    $ph = $plain['ok'] && str_contains($plain['headers']['content-type'] ?? '', 'text/html') ? $plain['body'] : '';
+                    if ($ph !== '' && !preg_match('/\bNPRL\b/', $ph)) { $html = $ph; $nitroBypassed++; }
+                }
                 $file = hash36($p) . '.html';
                 write_file($ws['raw'] . '/' . $file, $html);
                 $crawl['pages'][$p] = $file;
@@ -155,6 +205,7 @@ if (!$crawl) {
             }
         }
     }
+    if ($nitroBypassed) logmsg("NitroPack detected: fetched $nitroBypassed page(s) with ?nonitro=1 (original WordPress HTML, no lazy-load/delayed-script rewriting)");
     // a query the old site ignored (same main content as its base page) is not a page of its own: keep it as an
     // alias of the base page — a static host serves the base page for it anyway
     $mainText = function (string $file) use ($ws): string {
@@ -178,6 +229,10 @@ if (!$crawl) {
     foreach (array_keys($queries) as $to) if (!isset($crawl['pages'][$to])) unset($queries[$to]);
     $crawl['queries'] = $queries;
     $crawl['truncated'] = $truncated;
+    if ($skippedPaginate) {
+        foreach ($skippedPaginate as [$p, $base]) $crawl['redirects'][] = [$p, $base, 301];
+        logmsg("--max-paginate $MAX_PAGINATE: " . count($skippedPaginate) . ' deeper /page/N/ URLs not crawled, redirected to their base page');
+    }
     if ($truncated) logmsg("WARNING: crawl stopped at --max-pages $MAX: $truncated more URLs were found and NOT exported — rerun with a higher --max-pages");
     write_json($crawlFile, $crawl);
 }
@@ -186,10 +241,10 @@ logmsg('crawl: ' . count($pagePaths) . ' pages (' . count($crawl['queries'] ?? [
 
 // ---------- 3. Split every page into: head/foot fragments, theme shell, editable content ----------
 $shells = []; $fragments = [];
-const DROP_SCRIPT = '/wp-emoji|emoji-release|comment-reply|contact-form-7|wpcf7|recaptcha|grecaptcha|hcaptcha|turnstile|admin-bar|stats\.wp\.com|akismet|wpforms|gravityforms|gform|ninja-forms|fluentform|wp-api-fetch|wp\.apiFetch\.nonce|wpApiSettings|speculationrules|jetpack-stats|_stq\b/i';
-const NAV_STATE = '/\b(current-menu-item|current_page_item|current-menu-ancestor|current-menu-parent|current_page_parent|current_page_ancestor|current-cat|current-post-ancestor)\b/';
+// WordPress "where am I" state classes (menus, page lists, category lists) — differ per page, never part of the shell
+const NAV_STATE_CLASS = '/^(current[-_](menu|page|post|cat|category|tag)[-_a-z]*|aria-current)$/';
 const SEO_SEL = 'head title, head meta[name=description], head meta[name=robots], head meta[name^="twitter:"], head meta[property^="og:"], head meta[property^="article:"], head link[rel=canonical], head link[rel=alternate][hreflang], head link[rel=prev], head link[rel=next], script[type="application/ld+json"]';
-const HEAD_KEEP = 'link[rel=stylesheet], link[rel=preload], link[rel=preconnect], link[rel=dns-prefetch], link[rel=icon], link[rel="shortcut icon"], link[rel=apple-touch-icon], link[rel=modulepreload], style, script, noscript, meta[name=viewport], meta[name=theme-color], meta[name="google-site-verification"], meta[name="facebook-domain-verification"]';
+const HEAD_KEEP = 'link[rel=stylesheet], link[rel=preload], link[rel=preconnect], link[rel=dns-prefetch], link[rel=icon], link[rel="shortcut icon"], link[rel=apple-touch-icon], link[rel=modulepreload], style, script, noscript, meta[name=viewport], meta[name=theme-color], ' . HEAD_KEEP_META;
 const STRIP_SEL = '#wpadminbar, link[rel=EditURI], link[rel=wlwmanifest], link[rel=pingback], link[rel=shortlink], link[rel="https://api.w.org/"], link[rel=profile], meta[name=generator], link[type="application/json+oembed"], link[type="text/xml+oembed"], link[rel=alternate][type="application/rss+xml"], link[rel=alternate][type="application/atom+xml"]';
 
 // query-string URLs → where they live on the static site (own page, base page, or redirect target)
@@ -217,7 +272,9 @@ $restoreNoscript = function (string $html) use (&$noscripts): string {
     if (!str_contains($html, 'data-wp2cf-ns=')) return $html;
     return preg_replace_callback('#<template data-wp2cf-ns="([a-z0-9]+)"></template>#', fn($m) => $noscripts[$m[1]] ?? '', $html);
 };
-$readRaw = fn(string $p): string => $hideNoscript((string)file_get_contents($ws['raw'] . '/' . $crawl['pages'][$p]));
+// URL a page had on the old site (base for its relative asset references)
+$urlOfPage = fn(string $p): string => $origin . implode('/', array_map('rawurlencode', explode('/', explode('?', $queryOld[$p] ?? $p)[0])));
+$readRaw = fn(string $p): string => $hideNoscript($assets->rewriteConcat(denitro((string)file_get_contents($ws['raw'] . '/' . $crawl['pages'][$p])), $urlOfPage($p)));
 
 $frag = function (string $html) use (&$fragments, $hosts, $assets, &$restoreNoscript): ?string {
     $h = trim(relativize($restoreNoscript($html), $hosts));
@@ -229,17 +286,25 @@ $frag = function (string $html) use (&$fragments, $hosts, $assets, &$restoreNosc
 };
 
 /** Parse + clean one page; pull SEO tags and CSS/JS out of the DOM. Deterministic (same input → same DOM). */
-$prepare = function (string $p) use ($readRaw, $meta, $queryOld, $origin, $hosts, $resolveQuery, $frag): array {
+$prepare = function (string $p) use ($readRaw, $meta, $queryOld, $origin, $hosts, $resolveQuery, $frag, &$noscripts, $formRegistry): array {
     $doc = dom($readRaw($p));
     foreach (qsa($doc, STRIP_SEL) as $n) $n->remove();
     $forms = [];
+    $convertedHere = false;
+    $scriptText = implode("\n", array_map(fn($x) => $x->textContent, qsa($doc, 'script')));
     foreach (qsa($doc, 'form') as $f) {
         $kind = ($f->matches('.search-form, [role=search]') || qsa($f, 'input[name=s]')) ? 'search' : ($f->matches('.comment-form, #commentform') ? 'comment' : 'form');
         if ($kind === 'comment') { ($f->closest('#respond, .comment-respond') ?? $f)->remove(); continue; }
-        if ($kind !== 'search') foreach (qsa($f, 'input[type=hidden]') as $h) $h->remove(); // nonces/post ids: useless statically, break dedupe
+        if ($kind === 'form') { // before the hidden inputs go: adapters read form ids from them (wp2cf PR #86, not yet merged)
+            $res = analyze_form($f, ['hosts' => $hosts, 'scriptText' => $scriptText]);
+            $formRegistry->add($res, $p);
+            if ($res['status'] === 'converted' || $res['status'] === 'partial') { apply_conversion($f, $res); $convertedHere = true; }
+        }
+        if ($kind !== 'search') foreach (qsa($f, 'input[type=hidden]:not([data-wp2cf-keep])') as $h) $h->remove(); // nonces/post ids: useless statically, break dedupe
         $forms[] = $kind . ':' . substr($f->getAttribute('id') ?: ($f->getAttribute('class') ?: ($f->getAttribute('action') ?: '')), 0, 60);
         $f->setAttribute('data-wp2cf-form', $kind);
     }
+    if ($convertedHere && $doc->body) { $sc = $doc->createElement('script'); $sc->setAttribute('src', FORM_SCRIPT); $sc->setAttribute('defer', ''); $doc->body->appendChild($sc); }
     // links like ?query-9-page=2 would serve the base page on a static host → point them at the exported page
     $pageUrl = $origin . implode('/', array_map('rawurlencode', explode('/', explode('?', $queryOld[$p] ?? $p)[0])));
     foreach (qsa($doc, 'a[href*="?"]') as $el) {
@@ -256,8 +321,7 @@ $prepare = function (string $p) use ($readRaw, $meta, $queryOld, $origin, $hosts
     // (e.g. a theme's settings JSON mentioning "recaptcha" must survive, the theme JS needs it)
     $keep = function (Dom\Element $el) use ($frag): ?string {
         if ($el->localName === 'script') {
-            $src = $el->getAttribute('src');
-            if (preg_match(DROP_SCRIPT, $src ?: (($el->getAttribute('id') ?? '') . ' ' . substr($el->textContent, 0, 300)))) return null;
+            if (should_drop_script($el->getAttribute('src') ?: null, (string)($el->getAttribute('id') ?? ''), $el->textContent)) return null;
         }
         return $frag(outer_html($el));
     };
@@ -270,29 +334,124 @@ $prepare = function (string $p) use ($readRaw, $meta, $queryOld, $origin, $hosts
         $id = $keep($el); if ($id) $foot[] = $id;
         $el->remove();
     }
+    // <noscript> that only holds stylesheet links (WP Rocket/Bricks async-CSS fallback): the same sheets are already foot
+    // fragments, and the list differs per page, so it would split the shell
+    foreach (qsa($doc, 'body template[data-wp2cf-ns]') as $t) {
+        $raw = $noscripts[$t->getAttribute('data-wp2cf-ns')] ?? '';
+        $inner = preg_replace('#^<noscript\b[^>]*>|</noscript>$#i', '', $raw);
+        if (preg_match('/^\s*(<link\b[^>]*>\s*)+$/i', $inner)) $t->remove();
+    }
     $m = $meta[$p] ?? null;
     $pageTitle = ($m ? text_of($m['title']['rendered'] ?? '') : '') ?: trim(qs($doc, 'h1')?->textContent ?? '');
     return ['doc' => $doc, 'seo' => $seo, 'title' => $title, 'head' => $head, 'foot' => $foot, 'forms' => $forms, 'pageTitle' => $pageTitle,
-        'bodyClass' => trim(preg_replace('/\s+/', ' ', $doc->body?->getAttribute('class') ?? '')), 'lang' => $doc->documentElement?->getAttribute('lang') ?: null];
+        'pagePath' => array_values(array_filter([$p, $queryOld[$p] ?? null])),
+        'bodyClass' => trim(preg_replace('/\s+/', ' ', $doc->body?->getAttribute('class') ?? '')), 'lang' => $doc->documentElement?->getAttribute('lang') ?: null,
+        'htmlAttrs' => attrs_of($doc->documentElement), 'bodyAttrs' => attrs_of($doc->body, ['class'])];
 };
 
-/** Remove page-specific noise so the same theme chrome hashes the same on every page. */
-$normalize = function (string $html, ?string $title) use ($hosts): string {
-    $out = relativize($html, $hosts);
-    $out = preg_replace(NAV_STATE, '', $out);
+/** All attributes of <html>/<body> (dir="rtl", class="no-js", data-theme…) as an ordered map; null when none. */
+function attrs_of(?Dom\Element $e, array $skip = []): ?array {
+    if (!$e) return null;
+    $a = [];
+    foreach ($e->attributes as $at) $a[$at->name] = $at->value;
+    foreach ($skip as $k) unset($a[$k]);
+    if (isset($a['class'])) $a['class'] = trim(preg_replace('/\s+/', ' ', $a['class']));
+    return $a ?: null;
+}
+
+// Class tokens naming the page being rendered (body_class/post_class/term/author archives): zeroed in the shell.
+const PAGE_ID_CLASS = '/^(postid|page-id|parent-pageid|post|term|category|tag|author|attachmentid|attachment-id|cat|taxonomy-id|archive-id)-\d+$/';
+// Stable numeric ids of theme/menu/widget items: identical on every page, only ignored when comparing pages.
+const ITEM_ID_CLASS = '/^(menu-item|page-item|cat-item|tag-item|comment|wp-image|wp-att|widget|elementor-element|elementor|elementor-column)-\d+$/';
+// Page-state classes that only exist on some pages (never in the shell, nor in comparisons)
+const STATE_CLASS = '/^(logged-in|admin-bar|customize-support|no-customize-support|wp-singular|paged|paged-\d+|single-paged-\d+|page-paged-\d+|archive-paged-\d+|search-results|search-no-results|error404|hentry|status-[a-z]+|sticky)$/';
+// Placeholder for "this page's own path" in a form action; build swaps in the current permalink.
+const SELF_ACTION = '/__wp2cf-self__';
+
+/** Normalize one class="…" value. mode 'shell': only page-specific tokens zeroed. mode 'compare': also item ids and state. */
+function norm_class(string $c, string $mode = 'shell'): string {
+    $out = [];
+    foreach (preg_split('/\s+/', $c, -1, PREG_SPLIT_NO_EMPTY) as $t) {
+        if (preg_match(NAV_STATE_CLASS, $t)) continue;
+        if ($mode === 'compare' && preg_match(STATE_CLASS, $t)) continue;
+        if (preg_match(PAGE_ID_CLASS, $t)) $out[] = preg_replace('/\d+$/', '0', $t);
+        elseif ($mode === 'compare' && preg_match(ITEM_ID_CLASS, $t)) $out[] = preg_replace('/\d+$/', '0', $t);
+        else $out[] = $t;
+    }
+    return implode(' ', $out);
+}
+// pagePath: the exported path, or [path, original ?query URL] for pages that came from a query alias
+function is_own_path(string $v, array|string $pagePath): bool {
+    if ($v === '') return true;
+    foreach ((array)$pagePath as $x) {
+        $x = $x === null ? '' : preg_replace('#^https?://[^/]+#', '', $x);
+        if ($x === '') continue;
+        if ($v === $x || $v === preg_replace('#/$#', '', $x) || (preg_match('/^[?#&]/', substr($v, strlen($x))) && str_starts_with($v, $x))) return true;
+    }
+    return false;
+}
+/** Undo WP Rocket LazyLoad: <img src="data:image/svg+xml…" data-lazy-src="X"><noscript><img src="X"></noscript> → <img src="X">.
+ *  Pages WP Rocket has not optimized yet carry the plain <img>, so both must hash the same. */
+function unlazy(string $html): string {
+    return preg_replace_callback('#<img\b[^>]*\sdata-lazy-src\s*=[^>]*>(\s*<noscript>[\s\S]*?</noscript>)?#i', function ($mm) {
+        $whole = $mm[0];
+        $tag = substr($whole, 0, strpos($whole, '>') + 1); // the placeholder <img>; its <noscript> twin is dropped
+        $val = function (string $n) use ($tag): ?string {
+            if (!preg_match('/\sdata-lazy-' . $n . '\s*=\s*(?:"([^"]*)"|\'([^\']*)\')/i', $tag, $m, PREG_UNMATCHED_AS_NULL)) return null;
+            return $m[1] ?? $m[2];
+        };
+        $src = $val('src');
+        if ($src === null || $src === '') return $whole;
+        // swap values in place so the attribute order matches a page WP Rocket never touched
+        $t = preg_replace_callback('/\ssrc\s*=\s*("[^"]*"|\'[^\']*\')/i', fn() => " src=\"$src\"", $tag, 1);
+        foreach (['srcset', 'sizes'] as $n) {
+            $v = $val($n);
+            if ($v !== null && $v !== '') $t = preg_replace_callback('/\s' . $n . '\s*=\s*("[^"]*"|\'[^\']*\')/i', fn() => " $n=\"$v\"", $t, 1);
+        }
+        return preg_replace('/\sdata-lazy-(src|srcset|sizes)\s*=\s*("[^"]*"|\'[^\']*\')/i', '', $t);
+    }, $html);
+}
+
+/** Remove page-specific noise so the same theme chrome hashes the same on every page.
+ *  mode 'shell' (stored/hashed shells) or 'compare' (is this the same element on two pages?). $keepIds: keep Bricks element ids
+ *  (stored shells keep the real ids, because Bricks' saved CSS targets #brxe-xxxxxx; they are renumbered only to HASH a shell). */
+$normalize = function (string $html, ?string $title, string $mode = 'shell', array|string $pagePath = '', bool $keepIds = false) use ($hosts, &$restoreNoscript): string {
+    $n = 0;
+    $out = unlazy(relativize($restoreNoscript($html), $hosts)); // noscript twins of lazy images are visible to unlazy()
     $out = preg_replace('/\s+aria-current="page"/', '', $out);
-    $out = preg_replace_callback('/class="([^"]*)"/', fn($m) => 'class="' . trim(preg_replace('/\s+/', ' ', $m[1])) . '"', $out);
-    $out = preg_replace('/\b(postid|page-id|post|term|category-id|tag-id|author-id)-\d+\b/', '$1-0', $out);
+    $out = preg_replace('/\s+data-rocket-location-hash="[^"]*"/', '', $out);                      // WP Rocket: only on pages it has processed
+    $out = preg_replace_callback('/\bid="brxe-[0-9a-f]{6}"/', function ($m) use (&$n, $keepIds) { return $keepIds ? $m[0] : 'id="brxe-' . ($n++) . '"'; }, $out); // Bricks element ids
+    $out = preg_replace('/\bgf_browser_\w+/', 'gf_browser_chrome', $out);                           // Gravity Forms: class follows the crawler's UA/page
+    $out = preg_replace_callback('/class="([^"]*)"/', fn($m) => 'class="' . norm_class($m[1], $mode) . '"', $out);
+    if ($pagePath) // <form action> pointing at the page itself (Gravity Forms in header/footer): same chrome on every page
+        $out = preg_replace_callback('/<form\b[^>]*>/i', fn($m) => str_contains($m[0], 'data-wp2cf-form="search"') ? $m[0] // a search form's action is the search endpoint, not the page
+            : preg_replace_callback('/(\saction=)"([^"]*)"/i', fn($a) => is_own_path($a[2], $pagePath) ? $a[1] . '"' . SELF_ACTION . '"' : $a[0], $m[0], 1), $out);
+    if ($mode === 'shell') $out = rtrim(preg_replace_callback('/>[ \t\n\r\f\v]+</', fn($w) => str_contains($w[0], "\n") ? ">\n<" : '> <', $out), " \t\n\r\f\v"); // whitespace left where per-page nodes were removed
     if ($title && mb_strlen($title) > 3) {
+        // a menu link to this very page often has the page title as its text: that is chrome, not the title slot
+        $kept = [];
+        if ($pagePath) $out = preg_replace_callback('/(<a\b[^>]*?\shref=")([^"#?]*)("[^>]*>)([^<>]+)(?=<\/a>)/i', function ($m) use ($title, $pagePath, &$kept) {
+            if (($m[4] === $title || $m[4] === esc_html($title)) && is_own_path($m[2], $pagePath)) { $kept[] = $m[4]; return $m[1] . $m[2] . $m[3] . '@@WP2CF-KEEP' . (count($kept) - 1) . '@@'; }
+            return $m[0];
+        }, $out);
         $vs = array_unique([$title, esc_html($title), str_replace('"', '&quot;', esc_html($title)), str_replace(["'", '–'], ['&#8217;', '&#8211;'], $title), str_replace(["'", '–'], ['&#8217;', '&#8211;'], esc_html($title))]);
         foreach ($vs as $v) $out = str_replace(">$v<", '><!--WP2CF-TITLE--><', $out);
+        $out = preg_replace_callback('/@@WP2CF-KEEP(\d+)@@/', fn($m) => $kept[(int)$m[1]], $out);
     }
     return $out;
 };
 
 function kids(Dom\Element $e): array { return child_elements($e); }
 function own_text(Dom\Element $e): string { $t = ''; foreach ($e->childNodes as $n) if ($n->nodeType === XML_TEXT_NODE) $t .= $n->data; return trim(preg_replace('/\s+/', ' ', $t)); }
-function attrs_json(Dom\Element $e): string { $o = []; foreach ($e->attributes as $at) $o[$at->name] = $at->value; return json_encode($o, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES); }
+function attrs_json(Dom\Element $e, string $pagePath_unused = ''): string { $o = []; foreach ($e->attributes as $at) $o[$at->name] = $at->value; return json_encode($o, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES); }
+/** Attributes of an element as compared between pages: state/item-id class tokens dropped, a form's own-path action unified. */
+function attrs_cmp(Dom\Element $e, array|string $pagePath): array {
+    $o = [];
+    foreach ($e->attributes as $at) $o[$at->name] = $at->value;
+    if (isset($o['class'])) $o['class'] = norm_class($o['class'], 'compare');
+    if ($e->localName === 'form' && ($o['data-wp2cf-form'] ?? '') !== 'search' && isset($o['action']) && is_own_path($o['action'], $pagePath)) $o['action'] = SELF_ACTION;
+    return $o;
+}
 /** Element signature used to align children across pages: tag#id.firstClass (numbers normalized). */
 function sig(Dom\Element $e): string {
     $cls = preg_split('/\s+/', trim($e->getAttribute('class') ?? ''))[0] ?? '';
@@ -322,9 +481,9 @@ function align_kids(array $ca, array $cb): array {
  *  just produce a shell variant); a node with no alignable children counts as one difference. */
 $diffPaths = function (array $A, Dom\Element $a, array $B, Dom\Element $b, array $pth, array &$out) use (&$diffPaths, $normalize): void {
     $html = fn(Dom\Element $e) => $e->localName === 'body' ? $e->innerHTML : outer_html($e);
-    if ($normalize($html($a), $A['pageTitle']) === $normalize($html($b), $B['pageTitle'])) return;
+    if ($normalize($html($a), $A['pageTitle'], 'compare', $A['pagePath']) === $normalize($html($b), $B['pageTitle'], 'compare', $B['pagePath'])) return;
     $top = count($pth) === 0; // <body>: its class is stored per page, so don't let it count as a difference
-    if (!$top && (own_text($a) !== own_text($b) || $normalize(attrs_json($a), $A['pageTitle']) !== $normalize(attrs_json($b), $B['pageTitle']))) { $out[] = $pth; return; }
+    if (!$top && (own_text($a) !== own_text($b) || $normalize(json_encode(attrs_cmp($a, $A['pagePath']), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), $A['pageTitle'], 'compare') !== $normalize(json_encode(attrs_cmp($b, $B['pagePath']), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), $B['pageTitle'], 'compare'))) { $out[] = $pth; return; }
     $ca = kids($a); $cb = kids($b);
     $pairs = align_kids($ca, $cb);
     if (!$pairs) { $out[] = $pth; return; }
@@ -362,17 +521,34 @@ foreach ($pagePaths as $p) {
     $groups[$templateKey(trim(preg_replace('/\s+/', ' ', $m[1] ?? '')))][] = $p;
 }
 $rootPath = [];
+$slotPaths = []; // template key => [paths] when the content is spread over the page wrapper (multi-slot shell, wp2cf #49)
+const MAX_SLOTS = 4;
 foreach ($groups as $k => $ps) {
     if (count($ps) < 2) { $rootPath[$k] = null; continue; }
     $picks = array_values(array_unique([$ps[0], $ps[intdiv(count($ps), 2)], $ps[count($ps) - 1]]));
     $S = array_map($prepare, $picks);
     $diffs = [];
     for ($i = 1; $i < count($S); $i++) $diffPaths($S[0], $S[0]['doc']->body, $S[$i], $S[$i]['doc']->body, [], $diffs);
-    $rootPath[$k] = $diffs ? $lca($diffs) : null;
+    $single = $diffs ? $lca($diffs) : null;
+    $rootPath[$k] = $single;
+    // The differing part sits in several places under one wrapper (twentynineteen: featured image + title inside header#masthead,
+    // article in #content → LCA = #page): one content root would swallow header, menu and footer into every page. Only when
+    // that single root leaves a shell under 10% of the page, and splitting gives one 4x bigger (and over 20%), use one slot per branch instead.
+    if ($single) {
+        $d0 = $S[0]['doc'];
+        $len = fn(Dom\Element $n) => mb_strlen(outer_html($n));
+        $total = mb_strlen($d0->body->innerHTML);
+        $node = $nodeAt($d0, $single);
+        $singleShell = $node ? $total - $len($node) : $total;
+        $cand = $singleShell < $total * 0.1 ? split_slots($diffs, count($single)) : null;
+        $nodes = $cand ? array_map(fn($x) => $nodeAt($d0, $x), $cand) : null;
+        if ($nodes && count($nodes) > 1 && count($nodes) <= MAX_SLOTS && !in_array(null, $nodes, true)) {
+            $multiShell = $total - array_sum(array_map($len, $nodes));
+            if ($multiShell > 4 * $singleShell && $multiShell > $total * 0.2) $slotPaths[$k] = $cand;
+        }
+    }
 }
 
-// URL a page had on the old site (base for its relative asset references)
-$urlOfPage = fn(string $p): string => $origin . implode('/', array_map('rawurlencode', explode('/', explode('?', $queryOld[$p] ?? $p)[0])));
 $refs = array_flip($crawl['sample']['references'] ?? []);
 $pages = [];
 foreach ($groups as $k => $ps) {
@@ -381,6 +557,31 @@ foreach ($groups as $k => $ps) {
         $P = $prepare($p);
         $doc = $P['doc'];
         $rp = $rootPath[$k];
+        $sp = $slotPaths[$k] ?? null;
+        $slotNodes = $sp ? array_map(fn($x) => $nodeAt($doc, $x), $sp) : null;
+        if ($slotNodes && in_array(null, $slotNodes, true)) $slotNodes = null; // this page lacks a slot: single-root fallback
+        if ($slotNodes) {
+            $all = qsa($doc->body, '*');
+            $order = function (Dom\Element $n) use ($all): int { foreach ($all as $i => $e) if ($e->isSameNode($n)) return $i; return -1; };
+            usort($slotNodes, fn($x, $y) => $order($x) <=> $order($y));
+            $slots = array_map(fn($n) => outer_html($n), $slotNodes);
+            foreach ($slotNodes as $n) $n->replaceWith($doc->createComment('WP2CF-CONTENT'));
+            $parts = explode('<!--WP2CF-CONTENT-->', $normalize($doc->body->innerHTML, $P['pageTitle'], 'shell', $P['pagePath']));
+            $shellId = hash36(implode(SLOT_MARK, $parts));
+            if (!isset($shells[$shellId])) {
+                $keep = explode('<!--WP2CF-CONTENT-->', $normalize($doc->body->innerHTML, $P['pageTitle'], 'shell', $P['pagePath'], true)); // original element ids
+                // before/after stay empty: a template that predates slots renders no chrome rather than a wrong page.
+                // main = slot that gets a body without slots (404); the first one on a tie
+                $main = 0; foreach ($slots as $i => $sl) if (mb_strlen($sl) > mb_strlen($slots[$main])) $main = $i;
+                $shells[$shellId] = ['before' => '', 'after' => '', 'parts' => count($keep) === count($parts) ? $keep : $parts, 'main' => $main, 'sample' => $p];
+                $assets->collect(implode('', $parts), $urlOfPage($p));
+            }
+            $body = relativize(implode(SLOT_MARK, $slots), $hosts);
+            $assets->collect($body, $urlOfPage($p));
+            unset($P['doc']);
+            $pages[$p] = $P + ['body' => $body, 'shellId' => $shellId];
+            continue;
+        }
         $node = $rp ? $nodeAt($doc, $rp) : null;
         if (!$node) $node = $mainFallback($doc);
         $shellId = null;
@@ -389,10 +590,13 @@ foreach ($groups as $k => $ps) {
         } else {
             $body = outer_html($node);
             $node->replaceWith($doc->createComment('WP2CF-CONTENT'));
-            $parts = explode('<!--WP2CF-CONTENT-->', $normalize($doc->body->innerHTML, $P['pageTitle']), 2);
+            $parts = explode('<!--WP2CF-CONTENT-->', $normalize($doc->body->innerHTML, $P['pageTitle'], 'shell', $P['pagePath']), 2);
             $before = $parts[0]; $after = $parts[1] ?? '';
             $shellId = hash36($before . $after);
-            if (!isset($shells[$shellId])) { $shells[$shellId] = ['before' => $before, 'after' => $after, 'sample' => $p]; $assets->collect($before . $after, $urlOfPage($p)); }
+            if (!isset($shells[$shellId])) {
+                $kp = explode('<!--WP2CF-CONTENT-->', $normalize($doc->body->innerHTML, $P['pageTitle'], 'shell', $P['pagePath'], true), 2); // original element ids
+                $shells[$shellId] = ['before' => $kp[0], 'after' => $kp[1] ?? '', 'sample' => $p]; $assets->collect($kp[0] . ($kp[1] ?? ''), $urlOfPage($p));
+            }
         }
         $body = relativize($body, $hosts);
         $assets->collect($body, $urlOfPage($p));
@@ -406,18 +610,18 @@ rrmdir($ws['content'] . '/pages');
 // sample: links to pages that were not migrated go to the live site, so the demo has no dead links
 $migrated = [];
 foreach (array_keys($pages) as $p) $migrated[rtrim($p, '/') ?: '/'] = true;
-$toOrigin = function (string $html) use ($crawl, $assets, $migrated, $origin): string {
+$toOrigin = function (string $html) use ($crawl, $assets, $migrated, $origin, $hosts): string {
     if (empty($crawl['sample'])) return $html;
-    return preg_replace_callback('/(href=["\'])(\/(?!\/)[^"\'#?]*)/', function ($m) use ($assets, $migrated, $origin) {
-        $d = rawurldecode($m[2]);
-        return $assets->isAsset($d) || isset($migrated[rtrim($d, '/') ?: '/']) ? $m[0] : $m[1] . $origin . $m[2];
-    }, $html);
+    return sample_links_to_origin($html, $origin, $hosts, fn(string $d) => $assets->isAsset($d) || isset($migrated[rtrim($d, '/') ?: '/']));
 };
-foreach ($shells as &$sh) { $sh['before'] = $toOrigin($restoreNoscript($sh['before'])); $sh['after'] = $toOrigin($restoreNoscript($sh['after'])); }
+foreach ($shells as &$sh) {
+    $sh['before'] = $toOrigin($restoreNoscript($sh['before'])); $sh['after'] = $toOrigin($restoreNoscript($sh['after']));
+    if (isset($sh['parts'])) $sh['parts'] = array_map(fn($x) => $toOrigin($restoreNoscript($x)), $sh['parts']);
+}
 unset($sh);
 foreach ($pages as &$c) { $c['body'] = $toOrigin($restoreNoscript($c['body'])); $c['seo'] = $restoreNoscript($c['seo']); }
 unset($c);
-foreach ($shells as $sh) $assets->collect($sh['before'] . $sh['after'], $urlOfPage($sh['sample'] ?? '/')); // noscript contents (e.g. <img> fallbacks) were hidden while collecting
+foreach ($shells as $sh) $assets->collect($sh['before'] . $sh['after'] . implode('', $sh['parts'] ?? []), $urlOfPage($sh['sample'] ?? '/')); // noscript contents (e.g. <img> fallbacks) were hidden while collecting
 foreach ($pages as $p => $c) $assets->collect($c['body'], $urlOfPage($p));
 $catById = array_column($terms['categories'], 'slug', 'id');
 $tagById = array_column($terms['tags'], 'slug', 'id');
@@ -431,11 +635,6 @@ $fileFor = function (string $p) use ($ws, &$usedFiles): string {
     $usedFiles[strtolower($try)] = true;
     return $ws['content'] . '/pages/' . $try . '.html';
 };
-$kindOf = function (string $cls): string {
-    $h = fn($w) => (bool)preg_match("/\\b$w\\b/", $cls);
-    return $h('single-post') ? 'post' : ($h('page') && !$h('archive') && !$h('blog') ? 'page'
-        : ($h('category') ? 'category' : ($h('tag') ? 'tag' : ($h('author') ? 'author' : ($h('date') ? 'date' : ($h('home') || $h('blog') ? 'home' : ($h('archive') ? 'archive' : ($h('single') ? 'single' : 'other'))))))));
-};
 // per base page: old query string -> new location (build.php sends visitors of the old URL there)
 $aliasesByBase = [];
 foreach (array_keys($queryTarget) as $from) {
@@ -448,7 +647,7 @@ foreach ($pages as $p => $c) {
     $m = $meta[$p] ?? null;
     $fm = [
         'permalink' => $p,
-        'kind' => $m ? $m['type'] : $kindOf($c['bodyClass']),
+        'kind' => $m ? $m['type'] : kind_of($c['bodyClass']),
         'title' => $c['pageTitle'] ?: $c['title'],
         'id' => $m['id'] ?? null,
         'date' => !empty($m['date_gmt']) ? $m['date_gmt'] . 'Z' : null,
@@ -465,6 +664,10 @@ foreach ($pages as $p => $c) {
         'queryAliases' => $aliasesByBase[$p] ?? null,
         'lang' => $c['lang'],
         'bodyClass' => $c['bodyClass'],
+        'htmlAttrs' => $c['htmlAttrs'],
+        'bodyAttrs' => $c['bodyAttrs'],
+        'htmlAttrs' => $c['htmlAttrs'],
+        'bodyAttrs' => $c['bodyAttrs'],
         'shell' => $c['shellId'],
         'fullBody' => $c['shellId'] === null ? true : null, // whole <body> exported (theme chrome included): build adds no shell
         'head' => $c['head'], 'foot' => $c['foot'],
@@ -476,6 +679,7 @@ foreach ($pages as $p => $c) {
 write_json($ws['data'] . '/shells.json', $shells);
 write_json($ws['data'] . '/fragments.json', $fragments);
 write_json($ws['data'] . '/taxonomies.json', $terms);
+write_json($ws['root'] . '/migration/forms.json', $formRegistry->toJson());
 write_json($ws['data'] . '/site.json', ['name' => $survey['name'], 'description' => $survey['description'], 'origin' => $origin, 'lang' => $survey['lang'], 'basePath' => $basePath, 'exportedAt' => gmdate('c')]);
 usort($index, fn($x, $y) => strcmp($x['permalink'], $y['permalink']));
 write_json($ws['root'] . '/migration/index.json', $index);
@@ -486,6 +690,22 @@ write_json($ws['root'] . '/migration/failures.json', $crawl['failures']);
 logmsg('downloading assets (' . count($assets->queue) . ' queued)…');
 $assets->flush();
 write_json($ws['root'] . '/migration/assets.json', ['summary' => $assets->summary(), 'problems' => $assets->problems()]);
+
+// ---------- 5b. Root files (robots.txt, favicon, ads.txt, …) ----------
+// These live at the site root and are usually not linked from any page, so the asset collector never sees them.
+// Losing robots.txt at go-live drops the owner's crawl rules; /favicon.ico is requested directly by browsers.
+$rootFiles = [];
+$copyRoot = function (string $p, ?callable $transform = null) use ($ws, $origin, &$rootFiles): void {
+    $dest = $ws['public'] . $p;
+    if (is_file($dest)) { $rootFiles[] = $p; return; } // keep a file the agent added by hand
+    $r = http_get($origin . $p, ['tries' => 2]);
+    if (!$r['ok'] || strlen($r['body']) > MAX_FILE) return; // leave it out if the old site does not serve it
+    write_file($dest, $transform ? $transform($r['body']) : $r['body']);
+    $rootFiles[] = $p;
+};
+// robots.txt: keep the crawl rules, repoint any Sitemap: lines at the new single sitemap on the same host.
+$copyRoot('/robots.txt', fn(string $txt) => rtrim(preg_replace('/\n{3,}/', "\n\n", preg_replace('/^sitemap:\s*\S+\s*$/im', '', $txt))) . "\nSitemap: $origin/sitemap.xml\n");
+foreach (['/favicon.ico', '/ads.txt', '/app-ads.txt', '/.well-known/security.txt'] as $p) $copyRoot($p);
 $kinds = [];
 foreach ($index as $i) $kinds[$i['kind']] = ($kinds[$i['kind']] ?? 0) + 1;
 $result = [
@@ -497,6 +717,8 @@ $result = [
     'restItemsNotCrawled' => !empty($crawl['sample']) ? 0 : count(array_filter(array_keys($meta), fn($p) => !isset($pages[$p]))),
     'sample' => $crawl['sample']['targets'] ?? null,
     'assets' => $assets->summary(), 'pagesWithForms' => count(array_filter($index, fn($i) => $i['forms'])),
+    'forms' => $formRegistry->toJson()['counts'],
+    'rootFiles' => $rootFiles,
 ];
 write_json($ws['root'] . '/migration/export.json', $result);
 echo json_encode($result, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES), "\n";

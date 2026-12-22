@@ -30,6 +30,7 @@ function http_get(string $url, array $o = []): array {
     $last = ['ok' => false, 'status' => 0, 'url' => $url, 'body' => '', 'headers' => [], 'error' => ''];
     for ($i = 0; $i < $tries; $i++) {
         $r = http_multi([$url], 1, $o)[0];
+        if (!empty($r['redirect_loop'])) return $r; // 301 → the same URL (a missing file on some hosts): retrying cannot help
         if ($r['status'] === 429 || $r['status'] >= 500 || $r['status'] === 0) { $last = $r; usleep((int)(1_500_000 * (($i + 1) ** 2) / ($r['status'] === 0 ? 2 : 1))); continue; }
         return $r;
     }
@@ -45,8 +46,8 @@ function http_multi(array $urls, int $limit = 6, array $o = []): array {
     $next = 0;
     $keys = array_keys($urls);
     $hdrs = []; // response headers per handle
-    $start = function () use (&$next, &$active, &$hdrs, $mh, $urls, $keys, $o) {
-        $k = $keys[$next++];
+    $start = function (?string $k = null) use (&$next, &$active, &$hdrs, $mh, $urls, $keys, $o) {
+        $k ??= $keys[$next++];
         $ch = curl_init($urls[$k]);
         $id = (int)$ch;
         $hdrs[$id] = [];
@@ -54,6 +55,7 @@ function http_multi(array $urls, int $limit = 6, array $o = []): array {
             CURLOPT_RETURNTRANSFER => true, CURLOPT_FOLLOWLOCATION => true, CURLOPT_MAXREDIRS => 8,
             CURLOPT_USERAGENT => UA, CURLOPT_TIMEOUT => 120, CURLOPT_CONNECTTIMEOUT => 20,
             CURLOPT_ENCODING => '', CURLOPT_IPRESOLVE => CURL_IPRESOLVE_V4,
+            ...(!empty($GLOBALS['WP2CF_CAINFO']) ? [CURLOPT_CAINFO => $GLOBALS['WP2CF_CAINFO']] : []),
             CURLOPT_HTTPHEADER => isset($o['accept']) ? ['Accept: ' . $o['accept']] : [],
             CURLOPT_HEADERFUNCTION => function ($c, $h) use (&$hdrs, $id) {
                 if (str_starts_with($h, 'HTTP/')) $hdrs[$id] = [];
@@ -70,6 +72,23 @@ function http_multi(array $urls, int $limit = 6, array $o = []): array {
         while ($info = curl_multi_info_read($mh)) {
             $ch = $info['handle']; $id = (int)$ch;
             [$k] = $active[$id];
+            // server sends no intermediate certificate (browsers cope, curl/OpenSSL does not): repair once per host, retry at once
+            static $repaired = [];
+            if ($info['result'] === 60 || $info['result'] === 77) {
+                $u = parse_url($urls[$k]); $hk = ($u['host'] ?? '') . ':' . ($u['port'] ?? 443);
+                if (($u['scheme'] ?? '') === 'https' && !isset($repaired[$hk])) {
+                    $repaired[$hk] = true;
+                    try {
+                        $n = tls_repair_chain($u['host'], (int)($u['port'] ?? 443));
+                        if ($n) {
+                            logmsg("{$u['host']} sends an incomplete certificate chain; fetched $n missing intermediate certificate(s) from the certificate's AIA URL");
+                            curl_multi_remove_handle($mh, $ch); curl_close($ch); unset($active[$id], $hdrs[$id]);
+                            $start($k);
+                            continue;
+                        }
+                    } catch (Throwable $e) { logmsg("could not repair the certificate chain of {$urls[$k]}: " . $e->getMessage()); }
+                }
+            }
             $status = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
             $body = curl_multi_getcontent($ch) ?? '';
             $err = $info['result'] !== CURLE_OK ? curl_error($ch) : '';
@@ -79,7 +98,7 @@ function http_multi(array $urls, int $limit = 6, array $o = []): array {
             $out[$k] = [
                 'ok' => $status >= 200 && $status < 300, 'status' => $status,
                 'url' => curl_getinfo($ch, CURLINFO_EFFECTIVE_URL) ?: $urls[$k], 'body' => $body,
-                'headers' => $hdrs[$id] ?? [], 'error' => $err,
+                'headers' => $hdrs[$id] ?? [], 'error' => $err, 'redirect_loop' => $info['result'] === CURLE_TOO_MANY_REDIRECTS,
             ];
             curl_multi_remove_handle($mh, $ch); curl_close($ch);
             unset($active[$id], $hdrs[$id]);
@@ -97,7 +116,7 @@ function http_multi(array $urls, int $limit = 6, array $o = []): array {
 function http_many(array $urls, int $limit = 6, int $tries = 3, array $o = []): array {
     $res = http_multi($urls, $limit, $o);
     for ($t = 1; $t < $tries; $t++) {
-        $retry = array_filter($res, fn($r) => $r['status'] === 0 || $r['status'] === 429 || $r['status'] >= 500);
+        $retry = array_filter($res, fn($r) => empty($r['redirect_loop']) && ($r['status'] === 0 || $r['status'] === 429 || $r['status'] >= 500));
         if (!$retry) break;
         sleep($t * 2);
         $again = http_multi(array_intersect_key($urls, $retry), max(1, intdiv($limit, 2)), $o);
@@ -107,8 +126,8 @@ function http_many(array $urls, int $limit = 6, int $tries = 3, array $o = []): 
 }
 
 /** GET JSON; some hosts prepend garbage (BOM, PHP notices). Returns [data, headers] or throws. */
-function http_json(string $url): array {
-    $r = http_get($url, ['accept' => 'application/json']);
+function http_json(string $url, ?int $tries = null): array {
+    $r = http_get($url, ['accept' => 'application/json'] + ($tries ? ['tries' => $tries] : []));
     if (!$r['ok']) throw new RuntimeException("HTTP {$r['status']} $url", $r['status']);
     $t = $r['body'];
     if (preg_match('/[\[{]/', $t, $m, PREG_OFFSET_CAPTURE) && $m[0][1] > 0) $t = substr($t, $m[0][1]);
@@ -298,3 +317,266 @@ function qsa(Dom\Node $root, string $sel): array {
 function qs(Dom\Node $root, string $sel): ?Dom\Element { try { return $root->querySelector($sel); } catch (Throwable) { return null; } }
 function esc_html(string $s): string { return str_replace(['&', '<', '>'], ['&amp;', '&lt;', '&gt;'], $s); }
 function text_of(string $html): string { return trim(preg_replace('/\s+/u', ' ', dom('<body>' . $html)->body->textContent ?? '')); }
+
+
+// ---------- wp2cf 2026-12 sync: helpers shared by survey / export / assets / scaffold / verify / compare ----------
+
+/** Base path of a site or subdirectory URL: https://example.com/blog -> /blog/, /blog/index.php -> /blog/ (wp2cf basePathOf). */
+function base_path_of(string $input): string {
+    $u = parse_url(str_starts_with($input, 'http') ? $input : "https://$input");
+    $path = $u['path'] ?? '/';
+    $clean = preg_replace('#/[^/]*\.[^/]+$#', '/', $path);
+    return str_ends_with($clean, '/') ? $clean : "$clean/";
+}
+
+/** File references in CSS: url(...) and @import. Skips data: URIs (including any url(#id) nested inside inline SVG)
+ *  and fragment-only refs (#id / %23id), which are never files. */
+function css_refs(string $css): array {
+    $out = [];
+    $stripped = preg_replace('/url\(\s*([\'"]?)data:.*?\1\s*\)/is', 'url()', $css) ?? $css;
+    preg_match_all('/url\(\s*([\'"]?)([^\'")]+)\1\s*\)|@import\s+([\'"])([^\'"]+)\3/i', $stripped, $m, PREG_SET_ORDER);
+    foreach ($m as $x) {
+        $u = trim(($x[2] ?? '') !== '' ? $x[2] : ($x[4] ?? ''));
+        if ($u === '' || preg_match('/^data:/i', $u) || $u[0] === '#' || preg_match('/^%23/i', $u)) continue;
+        $out[] = $u;
+    }
+    return $out;
+}
+
+/** Page kind from <body class>: whole class tokens only ('group-blog' is not 'blog', 'page-template-x' is not 'page'). */
+function kind_of(string $cls): string {
+    $c = array_flip(array_values(array_filter(preg_split('/\s+/', $cls))));
+    $has = function (string ...$n) use ($c): bool { foreach ($n as $x) if (isset($c[$x])) return true; return false; };
+    return isset($c['single-post']) ? 'post'
+        : (isset($c['page']) && !$has('archive', 'blog') ? 'page'
+        : (isset($c['category']) ? 'category' : (isset($c['tag']) ? 'tag' : (isset($c['author']) ? 'author'
+        : (isset($c['date']) ? 'date' : ($has('home', 'blog') ? 'home' : (isset($c['archive']) ? 'archive' : (isset($c['single']) ? 'single' : 'other'))))))));
+}
+
+/** Scripts that must not reach the static site (forms, captcha, stats, WP REST nonces, WP Rocket beacon). */
+const DROP_SCRIPT = '/wpr-beacon|rocket_beacon_data|wp-emoji|emoji-release|comment-reply|contact-form-7|wpcf7|recaptcha|grecaptcha|hcaptcha|turnstile|admin-bar|stats\.wp\.com|akismet|wpforms|gravityforms|gform|ninja-forms|fluentform|wp-api-fetch|wp\.apiFetch\.nonce|wpApiSettings|speculationrules|jetpack-stats|_stq\b/i';
+/** Decide by src (external) or by id + opening code (inline), never by a word buried in a config object.
+ *  WordPress localize/inline data (id ends -js-extra/-js-before/-js-after): id + the variable name it starts with only,
+ *  so a 300-character window cannot catch a key like Bricks' "recaptchaIds" inside bricksData. */
+function should_drop_script(?string $src, string $id = '', string $code = ''): bool {
+    if ($src !== null && $src !== '') return (bool)preg_match(DROP_SCRIPT, $src);
+    if (preg_match('/-js-(extra|before|after)$/', $id)) {
+        preg_match('/^\s*(?:var\s+|let\s+|const\s+|window\.)?[\w.$]+/', $code, $m);
+        return (bool)preg_match(DROP_SCRIPT, $id . ' ' . ($m[0] ?? ''));
+    }
+    return (bool)preg_match(DROP_SCRIPT, $id . ' ' . mb_substr($code, 0, 300));
+}
+
+/** REST records keyed by site path. A record whose link has a query string (`/?post_type=wpcf7_contact_form&p=7`) would
+ *  collapse to '/' and overwrite the home page, so it has no path. */
+function rest_record_path(string $link, string $base, array $hosts): ?string {
+    $p = resolve_url($link, $base);
+    if (!$p || !empty($p['query'])) return null;
+    return site_path($link, $base, $hosts);
+}
+/** Post types that are WordPress/plugin internals, never public pages. */
+const PRIVATE_TYPES = ['wpcf7_contact_form', 'wp_block', 'wp_template', 'wp_template_part', 'wp_navigation', 'wp_font_family', 'wp_font_face',
+    'wp_global_styles', 'nav_menu_item', 'acf-field-group', 'acf-field', 'acf-post-type', 'acf-taxonomy', 'acf-ui-options-page', 'shop_order', 'shop_coupon',
+    'shop_order_refund', 'revision', 'customize_changeset', 'oembed_cache', 'user_request', 'scheduled-action', 'elementor_library'];
+function is_private_type(string $slug): bool { return in_array($slug, PRIVATE_TYPES, true); }
+/** The SEO plugin's own REST namespace; add-ons like aioseoTableOfContents/v1 must not win. */
+function pick_seo_plugin(?array $namespaces): ?string {
+    foreach (['yoast/v1', 'rankmath/v1', 'aioseo/v1', 'seopress/v1'] as $n) if (in_array($n, $namespaces ?? [], true)) return $n;
+    return null;
+}
+/** Compare screenshot file name; the hash keeps long paths sharing an 80-char prefix apart. */
+function compare_file_name(string $p, string $viewport): string {
+    $trimmed = trim($p, '/');
+    return ($trimmed !== '' ? slugify($p) . '-' . hash36($p) : 'home') . "-$viewport.png";
+}
+/** Redirects for every sitemap file the old site had (Yoast sub-sitemaps, numbered ones, wp-sitemap-*) → the new /sitemap.xml. */
+function sitemap_redirects(?array $sources, string $origin, array $hosts): array {
+    $out = []; $seen = [];
+    foreach ($sources ?? [] as $u) {
+        $p = site_path($u, $origin, $hosts);
+        if ($p !== null && preg_match('/\.xml$/i', $p) && $p !== '/sitemap.xml' && !isset($seen[$p])) { $seen[$p] = true; $out[] = [$p, '/sitemap.xml']; }
+    }
+    return $out;
+}
+/** WordPress serves a feed under every term archive (/category/x/feed/); the static site has none: send readers to the term page. */
+function term_feed_redirects(array $terms, string $origin, array $hosts): array {
+    $out = [];
+    foreach ($terms as $t) {
+        $p = !empty($t['link']) ? site_path($t['link'], $origin, $hosts) : null;
+        if ($p === null || $p === '/' || !str_ends_with($p, '/')) continue;
+        $out[] = ["{$p}feed", $p]; $out[] = ["{$p}feed/", $p];
+    }
+    return $out;
+}
+/** Sample runs: links to pages that were not migrated go to the live site. A link whose query selects content
+ *  (/?p=12, ?cat=3) cannot be served by a static host (it ignores the query), so it is never "migrated". */
+function sample_links_to_origin(string $html, string $origin, array $hosts, callable $keep): string {
+    return preg_replace_callback('/(href=["\'])(\/(?!\/)[^"\'#]*)/', function ($m) use ($origin, $hosts, $keep) {
+        [$pre, $p] = [$m[1], $m[2]];
+        if (str_contains($p, '?') && query_path(str_replace('&amp;', '&', $p), $origin, $hosts)) return $pre . $origin . $p;
+        $d = rawurldecode(explode('?', $p)[0]);
+        return $keep($d) ? $m[0] : $pre . $origin . $p;
+    }, $html);
+}
+/** --no-crawl reruns the REST/media step too, so it must keep the sample mode of the crawl it reuses (#20). */
+function is_sample_run(array $a, ?array $crawl): bool { return !empty($a['sample']) || (!empty($a['no-crawl']) && !empty($crawl['sample'])); }
+/** <head> metas kept verbatim: site-verification of any webmaster tool, author, Windows tile (#30). */
+const HEAD_KEEP_META = 'meta[name$="-verification"], meta[name="msvalidate.01"], meta[name="p:domain_verify"], meta[name="author"], meta[name^="msapplication-"]';
+
+/** Why a fetched page is a bot-challenge interstitial (Cloudflare Turnstile & co.), else null. */
+function challenge_page(array $headers = [], string $title = '', string $html = ''): ?string {
+    if (strtolower((string)($headers['cf-mitigated'] ?? '')) === 'challenge') return 'cf-mitigated=challenge';
+    if (preg_match('/just a moment|performing security verification|attention required/i', $title)) return 'challenge page "' . mb_substr($title, 0, 60) . '"';
+    if (preg_match('#challenges\.cloudflare\.com/turnstile|_cf_chl_opt|cdn-cgi/challenge-platform#i', $html)) return 'challenge markup';
+    return null;
+}
+/** A/B-testing / personalization services. Their script rewrites the page on the live domain only, so old-vs-new
+ *  screenshots differ by design (#40). Not data loss: it runs again after go-live. */
+const AB_TEST_HOST = '/(^|\.)(convertexperiments\.com|convert\.com|visualwebsiteoptimizer\.com|vwo\.com|optimizely\.com|abtasty\.com|kameleoon\.(com|eu)|dynamicyield\.com|googleoptimize\.com|growthbook\.io)$/i';
+/** Hosts of A/B-testing scripts loaded via <script src> in the given HTML documents (sorted, unique). */
+function ab_test_hosts(array $htmls): array {
+    $hosts = [];
+    foreach ($htmls as $html) {
+        preg_match_all('/<script\b[^>]*\bsrc\s*=\s*["\']([^"\']+)["\']/i', (string)$html, $m);
+        foreach ($m[1] as $u) { $p = resolve_url($u, 'https://x.invalid/'); $h = $p['host'] ?? ''; if ($h !== '' && preg_match(AB_TEST_HOST, $h)) $hosts[strtolower($h)] = true; }
+    }
+    $o = array_keys($hosts); sort($o, SORT_STRING);
+    return $o;
+}
+/** True when `url` is on one of `hosts` or a subdomain of it. */
+function host_blocked_by(string $url, array $hosts): bool {
+    $h = strtolower((string)parse_url($url, PHP_URL_HOST));
+    if ($h === '') return false;
+    foreach ($hosts as $b) if ($h === $b || str_ends_with($h, ".$b")) return true;
+    return false;
+}
+
+// ---- multi-slot shells (#49 / wp2cf PR #75) ----
+/** Joins a page's slot bodies inside one content file (a shell with `parts` has count(parts) - 1 slots). */
+const SLOT_MARK = '<!--WP2CF-SLOT-->';
+/** Longest common prefix of element paths (arrays of [signature, nth]) = the lowest common ancestor. */
+function lca_path(array $paths): array {
+    $acc = array_shift($paths);
+    foreach ($paths as $p) { $i = 0; while ($i < count($acc) && $i < count($p) && $acc[$i] === $p[$i]) $i++; $acc = array_slice($acc, 0, $i); }
+    return $acc;
+}
+/** When what differs between pages is spread over a wrapper (path `$base` deep), return one slot path per branch under it
+ *  (document order of first diff), instead of the wrapper itself. null when a difference sits on the wrapper. */
+function split_slots(array $paths, int $base): ?array {
+    $groups = [];
+    foreach ($paths as $p) {
+        if (count($p) <= $base) return null;
+        $groups[$p[$base][0] . "\0" . $p[$base][1]][] = $p;
+    }
+    return array_map('lca_path', array_values($groups));
+}
+
+/** Undo NitroPack's page rewriting so the export sees the plain WordPress page (wp2cf PR #81, not yet merged): its CDN
+ *  URLs point back at the origin, lazy-loaded media get their real src/srcset, deferred styles and delayed scripts are
+ *  put back where they were, and its own runtime (loader, web worker, lazy-loader) is removed. */
+function denitro(string $html): string {
+    if (!preg_match('/nitro-?pack|nitrocdn|\bnprl\b/i', $html)) return $html;
+    $meta = function (string $b): array { $d = json_decode((string)base64_decode($b, false), true); return is_array($d) ? $d : []; };
+    $unCdn = fn(string $u): string => preg_replace(
+        ['#https?://[a-z0-9-]+\.nitrocdn\.com/[A-Za-z0-9]+/assets/[a-z]+/[a-z]+/rev-[0-9a-f]+/([^/"\'\s)]+\.[^/"\'\s)]+)/#i', '#/nitro-min-[0-9a-f]{32}\.#i'],
+        ['https://$1/', '/'], $u);
+    // 1. external scripts live in a list inside the loader; a <template data-nitro-marker-id> marks where each one was
+    $ext = [];
+    preg_match_all('/NPRL\.registerScript\("([^"]*)",\s*"([^"]*)",\s*"([^"]*)"\)/', $html, $mm, PREG_SET_ORDER);
+    foreach ($mm as $m) $ext[$m[2]] = ['url' => $m[1]] + $meta($m[3]);
+    $inline = [];
+    $out = preg_replace_callback('#<script\b([^>]*\btype="nitropack/inlinescript"[^>]*)>([\s\S]*?)</script>#i', function ($m) use (&$inline) {
+        if (preg_match('/\bid="([^"]*)"/', $m[1], $im)) $inline[$im[1]] = "<script id=\"{$im[1]}\">{$m[2]}</script>";
+        return '';
+    }, $html);
+    $out = preg_replace_callback('#<template\b[^>]*\bdata-nitro-marker-id="([^"]*)"[^>]*>\s*</template>#i', function ($m) use ($ext, $inline, $unCdn) {
+        $id = $m[1];
+        if (isset($ext[$id])) {
+            $e = $ext[$id];
+            $at = '';
+            foreach ((array)($e['attributes'] ?? []) as $k => $v) if (preg_match('/^[\w:-]+$/', (string)$k) && is_string($v) && $k !== 'id') $at .= " $k=\"" . str_replace('"', '&quot;', $v) . '"';
+            return '<script src="' . $unCdn($e['canonicalLink'] ?? $e['url']) . "\" id=\"$id\"$at></script>";
+        }
+        return $inline[$id] ?? '';
+    }, $out);
+    $out = $unCdn($out);
+    // the loader / lazy-loader / web worker (own <script> tags)
+    $out = preg_replace('#<script\b[^>]*\b(?:id="nprl"|nitro-exclude|id="nitro-web-worker"|id="nitro-boot-resource-loader")[^>]*>[\s\S]*?</script>#i', '', $out);
+    $out = preg_replace_callback('#<script\b([^>]*)>([\s\S]*?)</script>#i', fn($m) =>
+        !preg_match('#\bsrc=|type="application/(?:ld\+)?json"#', $m[1]) && preg_match('/\bNPRL\b|NitroScrollHelper|nitroScrollPos|[?&]nonitro\b|nitro[-_]?(?:lazy|og-src|cover)/i', $m[2]) ? '' : $m[0], $out);
+    $out = preg_replace(['#<style\b[^>]*>\s*\.nitro-cover\{[^}]*\}\s*</style>#i', '#<link\b[^>]*rel="preconnect"[^>]*nitrocdn[^>]*>#i', '/\snitro-exclude(?:="[^"]*")?/i'], '', $out);
+    // deferred styles are parked in a <noscript> and re-inserted by the loader: put them back in place
+    $out = preg_replace('#<noscript\b[^>]*\bid="nitro-deferred-styles"[^>]*>([\s\S]*?)</noscript>#i', '$1', $out);
+    $out = preg_replace('#<[a-z]+\b[^>]*\bid="nitro-deferred-styles-marker"[^>]*>(?:</[a-z]+>)?#i', '', $out);
+    $out = preg_replace('/\s(?:onload|onerror)="NPRL\.[^"]*"/', '', $out);
+    // lazy media: nitro-lazy-src/srcset/poster → real attributes
+    $out = preg_replace_callback('#<(img|source|video|iframe)\b[^>]*\bnitro-lazy[^>]*>#i', function ($m) {
+        $tag = $m[0]; $t = $tag;
+        foreach (['src', 'srcset', 'poster'] as $n) {
+            if (!preg_match('/\snitro-lazy-' . $n . '="([^"]*)"/i', $tag, $g)) continue;
+            $t = preg_replace('/\s' . $n . '="[^"]*"/i', '', $t, 1);  // drop the placeholder first
+            $t = preg_replace('/<([a-z]+)/i', '<$1 ' . $n . '="' . str_replace(['\\', '$'], ['\\\\', '\\$'], $g[1]) . '"', $t, 1);
+        }
+        return $t;
+    }, $out);
+    $out = preg_replace(['/\snitro-(?:lazy-(?:srcset|src|poster|empty|bg|render)|og-src)(?![\w-])(?:="[^"]*")?/i', '/\sdata-nitro-[a-z-]+(?:="[^"]*")?/i'], '', $out);
+    return preg_replace_callback('/\sclass="([^"]*)"/', fn($m) => preg_match('/\bnitro-lazy\b/', $m[1]) ? ' class="' . trim(preg_replace('/\s*\bnitro-lazy\b/', '', $m[1])) . '"' : $m[0], $out);
+}
+
+/** path.posix.join / normalize: collapse "." and ".." segments of a slash path. */
+function norm_posix(string $p): string {
+    $segs = [];
+    foreach (explode('/', $p) as $i => $s) { if ($s === '..') { if (count($segs) > 1) array_pop($segs); } elseif ($s !== '.' && !($s === '' && $i > 0)) $segs[] = $s; }
+    return implode('/', $segs);
+}
+
+// ---- incomplete TLS chains (wp2cf tlschain.mjs) ----
+// Some WordPress hosts send only the leaf certificate and omit the intermediate(s). Browsers follow the certificate's AIA
+// "CA Issuers" URL to fetch the missing one; curl/OpenSSL does not, so every request fails with a verification error.
+// Only NON-self-signed certificates are added: they still have to chain up to a root already trusted, so this never adds
+// a trust anchor and never disables verification.
+function tls_aia_issuer_url(string $infoAccess): ?string { return preg_match('/CA Issuers - URI:(\S+)/', $infoAccess, $m) ? $m[1] : null; }
+/** Fetches the missing intermediates of host:port into a CA bundle used by every later request. Returns how many were added. */
+function tls_repair_chain(string $host, int $port = 443, ?callable $fetch = null): int {
+    $fetch ??= function (string $url): string {
+        $c = curl_init($url);
+        curl_setopt_array($c, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 15, CURLOPT_FOLLOWLOCATION => true, CURLOPT_IPRESOLVE => CURL_IPRESOLVE_V4]);
+        $b = curl_exec($c); $st = curl_getinfo($c, CURLINFO_RESPONSE_CODE); curl_close($c);
+        if ($b === false || $st >= 400) throw new RuntimeException("HTTP $st");
+        return (string)$b;
+    };
+    // verification is off ONLY to read the certificate the server presents; nothing is requested over this socket
+    $ctx = stream_context_create(['ssl' => ['verify_peer' => false, 'verify_peer_name' => false, 'capture_peer_cert' => true, 'SNI_enabled' => true, 'peer_name' => $host]]);
+    $s = @stream_socket_client("ssl://$host:$port", $en, $es, 15, STREAM_CLIENT_CONNECT, $ctx);
+    if (!$s) throw new RuntimeException("TLS connect failed: $es");
+    $leaf = stream_context_get_params($s)['options']['ssl']['peer_certificate'] ?? null;
+    fclose($s);
+    if (!$leaf) throw new RuntimeException('no peer certificate');
+    $added = [];
+    $cert = $leaf;
+    for ($i = 0; $i < 5; $i++) {
+        $info = openssl_x509_parse($cert);
+        $url = tls_aia_issuer_url((string)($info['extensions']['authorityInfoAccess'] ?? ''));
+        if (!$url) break;
+        try { $der = $fetch($url); } catch (Throwable) { break; }
+        $pem = str_contains($der, '-----BEGIN') ? $der : "-----BEGIN CERTIFICATE-----\n" . chunk_split(base64_encode($der), 64, "\n") . "-----END CERTIFICATE-----\n";
+        $issuer = @openssl_x509_read($pem);
+        if (!$issuer) break;
+        $ii = openssl_x509_parse($issuer);
+        if (($ii['subject'] ?? 1) == ($ii['issuer'] ?? 2) && openssl_x509_verify($issuer, openssl_pkey_get_public($issuer)) === 1) break; // self-signed root: never add a trust anchor from the network
+        openssl_x509_export($issuer, $out);
+        $added[] = $out;
+        $cert = $issuer;
+    }
+    if ($added) {
+        $loc = openssl_get_cert_locations();
+        $base = '';
+        foreach ([$GLOBALS['WP2CF_CAINFO'] ?? null, ini_get('curl.cainfo') ?: null, $loc['default_cert_file'] ?? null, '/etc/ssl/certs/ca-certificates.crt', '/etc/pki/tls/certs/ca-bundle.crt'] as $f)
+            if ($f && is_file($f)) { $base = (string)file_get_contents($f); break; }
+        $file = sys_get_temp_dir() . '/wp2cf-ca-' . getmypid() . '.pem';
+        file_put_contents($file, $base . "\n" . implode("\n", $added));
+        $GLOBALS['WP2CF_CAINFO'] = $file;
+        register_shutdown_function(fn() => @unlink($file));
+    }
+    return count($added);
+}
