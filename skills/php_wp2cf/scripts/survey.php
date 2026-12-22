@@ -249,11 +249,14 @@ $risk = function (string $m) use (&$risks): void { if (!in_array($m, $risks, tru
 if (!$rest) $risk('REST API disabled/blocked → fallback: crawl sitemap HTML (less metadata).');
 if ($has('woocommerce', 'wc/', 'wc-') || in_array('product', $typeSlugs, true)) $risk('WooCommerce: cart/checkout/account cannot run on a static site. Catalog pages can be migrated; selling needs another platform.');
 if ($has('edd/', 'easy-digital-downloads') || in_array('download', $typeSlugs, true)) $risk('Easy Digital Downloads: purchase/download flow cannot run on a static site.');
+// CF7, WPForms, Gravity, Elementor forms are converted by export: no risk here. What export cannot convert is reported per form
+// in migration/forms.json and fails verify. (wp2cf PR #86, not yet merged)
+$FORM_NO_ADAPTER = 'no converter yet: its forms are left as exported (they will not work statically), reported in migration/forms.json, and verify fails until they are replaced by hand or acknowledged.';
 foreach ([
-    [['contact-form-7', 'wpcf7'], 'Contact Form 7'], [['wpforms'], 'WPForms'], [['gravityforms', 'gf/'], 'Gravity Forms'], [['ninja-forms', 'ninja_forms'], 'Ninja Forms'],
-    [['fluentform', 'fluent-form'], 'Fluent Forms'], [['elementor-pro'], 'Elementor Pro forms'], [['formidable', 'frm/'], 'Formidable Forms'], [['forminator'], 'Forminator'],
+    [['ninja-forms', 'ninja_forms'], 'Ninja Forms'],
+    [['fluentform', 'fluent-form'], 'Fluent Forms'], [['formidable', 'frm/'], 'Formidable Forms'], [['forminator'], 'Forminator'],
     [['everest-forms', 'everest_form'], 'Everest Forms'], [['jetform'], 'JetFormBuilder'], [['happyforms'], 'Happy Forms'],
-] as [$ps, $n]) if ($has(...$ps)) $risk("$n: forms need a replacement endpoint (Worker / form service).");
+] as [$ps, $n]) if ($has(...$ps)) $risk("$n: $FORM_NO_ADAPTER");
 if ($has('quiz-survey-master', 'quiz-master-next', 'qsm', 'qsm_quiz')) $risk('Quiz Survey Master: quizzes submit via admin-ajax.php and will break statically → rebuild as client JS + Worker endpoint, or remove.');
 if ($has('learnpress', 'lp_course', 'ldlms', 'sfwd-', 'learndash', 'tutor', 'lifterlms')) $risk('LMS plugin: enrolment/progress/quizzes are server-side and cannot run statically.');
 if ($has('tribe_events', 'the-events-calendar', 'tribe/')) $risk('Events calendar: dynamic views/ticketing need a replacement; static event pages only.');

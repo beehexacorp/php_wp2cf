@@ -7,6 +7,7 @@
 // not exported must still be served or redirected (e.g. to the old site), or the check fails as usual.
 declare(strict_types=1);
 require __DIR__ . '/../lib/util.php';
+require __DIR__ . '/../lib/forms.php';
 ini_set('memory_limit', '2G');
 
 const ASSET_EXT_RE = '/\.(jpe?g|png|gif|webp|avif|svg|ico|css|js|mjs|woff2?|ttf|otf|eot|mp4|webm|pdf)$/i';
@@ -97,7 +98,7 @@ foreach ($files as $f => $_) {
         $targets = !empty($m[2]) ? array_values(array_filter(array_map(fn($s) => preg_split('/\s+/', trim($s))[0], explode(',', $m[2])), fn($s) => str_starts_with($s, '/') && !str_starts_with($s, '//'))) : [($m[1] ?? '') ?: ($m[3] ?? '')];
         foreach ($targets as $t) {
             $t = rawurldecode(str_replace('&amp;', '&', $t));
-            if ($t === '' || $served($t)) continue;
+            if ($t === '' || $served($t) || str_starts_with($t, '/__wp2cf/')) continue; // /__wp2cf/*: answered by the forms Worker, not a file
             if (!in_array($f, $broken[$t] ?? [], true) && count($broken[$t] ?? []) < 3) $broken[$t][] = $f;
         }
     }
@@ -116,7 +117,18 @@ $empty = array_keys(array_filter($files, fn($s, $f) => $s === 0 && preg_match(AS
 $big = array_keys(array_filter($files, fn($s) => $s > 25 * 1024 * 1024));
 $formsPages = array_column(array_filter(read_json($ws['root'] . '/migration/index.json', []), fn($i) => !empty($i['forms'])), 'permalink');
 $missingOld = array_values(array_unique($missingOld));
+// Forms: converted forms need a recipient; unsupported ones must be acknowledged (with a reason) in forms.local.json. Never silent.
+$formsDef = read_json($ws['root'] . '/migration/forms.json');
+$fr = resolve_forms_config($formsDef, read_json($ws['root'] . '/forms.local.json', []), getenv(), preg_replace('/^www\./', '', (string)parse_url($origin, PHP_URL_HOST)));
+$formsWorkerOk = !$fr['convertible'] || is_file($ws['root'] . '/worker/forms.config.json');
+$formsFail = count($fr['problems']['noSink']) + count($fr['problems']['unacknowledged']) + count($fr['problems']['badAck']) + ($formsWorkerOk ? 0 : 1);
+$formsReport = ['converted' => $fr['convertible']] + (array)($formsDef['counts'] ?? []) + ['noRecipient' => $fr['problems']['noSink'], 'unsupportedUnacknowledged' => $fr['problems']['unacknowledged'], 'acknowledgementWithoutReason' => $fr['problems']['badAck'], 'partial' => $fr['problems']['partial'], 'ignored' => count($fr['problems']['ignored']), 'workerConfigMissing' => !$formsWorkerOk];
+foreach ($fr['problems']['unacknowledged'] as $f) fwrite(STDERR, "verify: form NOT converted ({$f['plugin']}): " . implode('; ', $f['reasons']) . ' — on ' . implode(', ', array_slice($f['pages'], 0, 3)) . ". Fix, or acknowledge in forms.local.json: \"acknowledged\": { \"{$f['id']}\": \"<reason>\" }\n");
+foreach ($fr['problems']['noSink'] as $f) fwrite(STDERR, "verify: form $f has no recipient: set \"to\" in forms.local.json (or WP2CF_FORMS_TO) and re-run scaffold\n");
+if (!$formsWorkerOk) fwrite(STDERR, "verify: forms were converted but worker/forms.config.json is missing: run scaffold\n");
+foreach ($fr['problems']['partial'] as $f) fwrite(STDERR, "verify: warning, form {$f['id']} converted with losses: " . implode('; ', $f['reasons']) . "\n");
 $result = [
+    'forms' => $formsReport,
     'oldUrls' => count($oldSet), 'oldUrlsServed' => count($oldSet) - count($missingOld),
     'coverage' => $oldSet ? round(100 * (count($oldSet) - count($missingOld)) / count($oldSet), 2) : 0,
     'missingOld' => array_slice($missingOld, 0, 200), 'goneOnOld' => array_slice(array_keys($goneOnOld), 0, 100),
@@ -132,4 +144,4 @@ $result = [
 write_json($ws['root'] . '/migration/verify.json', $result);
 echo json_encode([...$result, 'missingOld' => array_slice($result['missingOld'], 0, 20), 'brokenSample' => array_slice($result['brokenSample'], 0, 20)], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES), "\n";
 if ($result['partial']) fwrite(STDERR, "verify: partial export allowed: {$crawl['truncated']} URLs were not crawled; they must redirect before go-live (not a production-ready result)\n");
-exit($missingOld || (empty($crawl['sample']) && $queryLinks) || (!empty($a['strict-links']) && $broken) || $empty || (($crawl['truncated'] ?? 0) && empty($a['allow-partial'])) || $big || !$result['fileLimitOk'] ? 1 : 0);
+exit($formsFail || $missingOld || (empty($crawl['sample']) && $queryLinks) || (!empty($a['strict-links']) && $broken) || $empty || (($crawl['truncated'] ?? 0) && empty($a['allow-partial'])) || $big || !$result['fileLimitOk'] ? 1 : 0);

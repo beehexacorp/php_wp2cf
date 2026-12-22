@@ -11,7 +11,7 @@ echo json_encode([
     'workspace' => $ws, 'mode' => !empty($e['sample']) ? 'sample (3 pages)' : 'full', 'preview' => ($argv[2] ?? '') ?: null,
     'origin' => $s['origin'] ?? null, 'isWordPress' => $s['isWordPress'] ?? null, 'risks' => $s['risks'] ?? null, 'export' => $e, 'coverage' => $v['coverage'] ?? null,
     'missingOld' => count($v['missingOld'] ?? []), 'brokenInternal' => $v['brokenInternal'] ?? null,
-    'assetsLeftOnOrigin' => count($v['assetsLeftOnOrigin'] ?? []), 'pagesWithForms' => $v['pagesWithForms'] ?? null,
+    'assetsLeftOnOrigin' => count($v['assetsLeftOnOrigin'] ?? []), 'pagesWithForms' => $v['pagesWithForms'] ?? null, 'forms' => $v['forms'] ?? null,
     'visual' => $d ? [
         'avgDiffPct' => round(array_sum(array_column($d, 'diffPct')) / count($d), 2),
         'heightMismatches' => count(array_filter($d, fn($x) => !empty($x['heightMismatch']))),

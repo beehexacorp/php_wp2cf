@@ -7,6 +7,7 @@
 declare(strict_types=1);
 require __DIR__ . '/../lib/util.php';
 require __DIR__ . '/../lib/assets.php';
+require __DIR__ . '/../lib/forms.php';
 ini_set('memory_limit', '2G');
 
 $a = cli_args();
@@ -35,6 +36,7 @@ $typedPath = parse_url($inputUrl, PHP_URL_PATH) ?: '/';
 if (!str_ends_with($typedPath, '/') && parse_url($survey['homeUrl'] ?? '', PHP_URL_PATH) === "$typedPath/") $inputUrl = $survey['homeUrl'];
 $basePath = base_path_of($inputUrl); // example.com/blog (no trailing slash) is the /blog/ subdirectory
 $assets = new Assets($origin, $hosts, $ws['public'], 8, $basePath);
+$formRegistry = new FormRegistry();
 
 // ---------- 1. REST metadata ----------
 $restUrl = function (string $route, string $q = '') use ($survey, $origin): ?string {
@@ -284,17 +286,25 @@ $frag = function (string $html) use (&$fragments, $hosts, $assets, &$restoreNosc
 };
 
 /** Parse + clean one page; pull SEO tags and CSS/JS out of the DOM. Deterministic (same input → same DOM). */
-$prepare = function (string $p) use ($readRaw, $meta, $queryOld, $origin, $hosts, $resolveQuery, $frag, &$noscripts): array {
+$prepare = function (string $p) use ($readRaw, $meta, $queryOld, $origin, $hosts, $resolveQuery, $frag, &$noscripts, $formRegistry): array {
     $doc = dom($readRaw($p));
     foreach (qsa($doc, STRIP_SEL) as $n) $n->remove();
     $forms = [];
+    $convertedHere = false;
+    $scriptText = implode("\n", array_map(fn($x) => $x->textContent, qsa($doc, 'script')));
     foreach (qsa($doc, 'form') as $f) {
         $kind = ($f->matches('.search-form, [role=search]') || qsa($f, 'input[name=s]')) ? 'search' : ($f->matches('.comment-form, #commentform') ? 'comment' : 'form');
         if ($kind === 'comment') { ($f->closest('#respond, .comment-respond') ?? $f)->remove(); continue; }
-        if ($kind !== 'search') foreach (qsa($f, 'input[type=hidden]') as $h) $h->remove(); // nonces/post ids: useless statically, break dedupe
+        if ($kind === 'form') { // before the hidden inputs go: adapters read form ids from them (wp2cf PR #86, not yet merged)
+            $res = analyze_form($f, ['hosts' => $hosts, 'scriptText' => $scriptText]);
+            $formRegistry->add($res, $p);
+            if ($res['status'] === 'converted' || $res['status'] === 'partial') { apply_conversion($f, $res); $convertedHere = true; }
+        }
+        if ($kind !== 'search') foreach (qsa($f, 'input[type=hidden]:not([data-wp2cf-keep])') as $h) $h->remove(); // nonces/post ids: useless statically, break dedupe
         $forms[] = $kind . ':' . substr($f->getAttribute('id') ?: ($f->getAttribute('class') ?: ($f->getAttribute('action') ?: '')), 0, 60);
         $f->setAttribute('data-wp2cf-form', $kind);
     }
+    if ($convertedHere && $doc->body) { $sc = $doc->createElement('script'); $sc->setAttribute('src', FORM_SCRIPT); $sc->setAttribute('defer', ''); $doc->body->appendChild($sc); }
     // links like ?query-9-page=2 would serve the base page on a static host → point them at the exported page
     $pageUrl = $origin . implode('/', array_map('rawurlencode', explode('/', explode('?', $queryOld[$p] ?? $p)[0])));
     foreach (qsa($doc, 'a[href*="?"]') as $el) {
@@ -669,6 +679,7 @@ foreach ($pages as $p => $c) {
 write_json($ws['data'] . '/shells.json', $shells);
 write_json($ws['data'] . '/fragments.json', $fragments);
 write_json($ws['data'] . '/taxonomies.json', $terms);
+write_json($ws['root'] . '/migration/forms.json', $formRegistry->toJson());
 write_json($ws['data'] . '/site.json', ['name' => $survey['name'], 'description' => $survey['description'], 'origin' => $origin, 'lang' => $survey['lang'], 'basePath' => $basePath, 'exportedAt' => gmdate('c')]);
 usort($index, fn($x, $y) => strcmp($x['permalink'], $y['permalink']));
 write_json($ws['root'] . '/migration/index.json', $index);
@@ -706,6 +717,7 @@ $result = [
     'restItemsNotCrawled' => !empty($crawl['sample']) ? 0 : count(array_filter(array_keys($meta), fn($p) => !isset($pages[$p]))),
     'sample' => $crawl['sample']['targets'] ?? null,
     'assets' => $assets->summary(), 'pagesWithForms' => count(array_filter($index, fn($i) => $i['forms'])),
+    'forms' => $formRegistry->toJson()['counts'],
     'rootFiles' => $rootFiles,
 ];
 write_json($ws['root'] . '/migration/export.json', $result);
