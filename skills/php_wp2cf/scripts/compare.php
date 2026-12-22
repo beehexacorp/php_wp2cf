@@ -1,6 +1,6 @@
 <?php
 // Step 6 — visual comparison old vs new. Usage:
-//   php compare.php --out <workspace> --target <http://127.0.0.1:8800 | https://preview…> [--n 12] [--paths /a/,/b/] [--height 3000]
+//   php compare.php --out <workspace> --target <http://127.0.0.1:8800 | https://preview…> [--n 12] [--paths /a/,/b/] [--height 3000] [--css-wait 16] [--keep-ab]
 // Needs ext-gd, and a browser: preferably Node + Playwright (scripts/shot.mjs scrolls the page, so lazy-loaded images
 // load, and freezes animations); otherwise a Chrome/Chromium binary (WP2CF_CHROME, or on PATH, or a Playwright download)
 // driven from the command line — that cannot scroll, so lazy-loaded content may differ between old and new: treat its
@@ -53,6 +53,13 @@ $index = read_json($ws['root'] . '/migration/index.json', []);
 rrmdir($outDir);
 @mkdir($outDir, 0777, true);
 $H = (int)($a['height'] ?? 3000);
+// max seconds to wait for delayed CSS (Perfmatters wakes it on interaction or after 15 s); 0 = don't wait
+$CSS_WAIT_MS = (int)((isset($a['css-wait']) && $a['css-wait'] !== true && is_numeric($a['css-wait']) ? (float)$a['css-wait'] : 16) * 1000);
+const MAX_H = 5000;        // composite PNG shows at most this many px (the diff % covers the whole page)
+const MAX_CAPTURE = 16000; // screenshot/scroll cap for extremely tall pages
+// A/B-testing scripts (survey.abTesting) only run on the live domain and rewrite the page there (#40): block them on BOTH sides.
+$AB_BLOCK = !empty($a['keep-ab']) ? [] : ($survey['abTesting'] ?? []);
+if ($AB_BLOCK) fwrite(STDERR, '[compare] blocking A/B-testing hosts on both sides: ' . implode(', ', $AB_BLOCK) . " (--keep-ab to allow)\n");
 
 if (!empty($a['paths'])) $paths = explode(',', (string)$a['paths']);
 else {
@@ -109,48 +116,73 @@ foreach ($VIEWPORTS as [$vp, $w, $ua]) foreach ($paths as $i => $p) {
 }
 $done = [];
 if ($usePlaywright) {
-    file_put_contents("$tmp/jobs.json", json_encode(array_map(fn($j) => ['url' => $j['url'], 'width' => $j['width'], 'height' => 900, 'ua' => $j['ua'], 'out' => $j['out']], $jobs)));
+    file_put_contents("$tmp/jobs.json", json_encode(array_map(fn($j) => ['url' => $j['url'], 'width' => $j['width'], 'height' => 900, 'ua' => $j['ua'], 'out' => $j['out'], 'block' => $AB_BLOCK, 'cssWait' => $CSS_WAIT_MS], $jobs)));
     $out = shell_exec(escapeshellarg($node) . ' ' . escapeshellarg(__DIR__ . '/shot.mjs') . ' ' . escapeshellarg("$tmp/jobs.json") . ' 2>&1');
-    foreach (json_decode(trim((string)preg_replace('/^.*\n(?=\[)/s', '', (string)$out)), true) ?: [] as $r) $done[$r['out']] = !empty($r['ok']);
+    foreach (json_decode(trim((string)preg_replace('/^.*\n(?=\[)/s', '', (string)$out)), true) ?: [] as $r) $done[$r['out']] = $r;
 } else {
-    foreach ($jobs as $j) $done[$j['out']] = shot($chrome, $j['url'], $j['width'], $H, $j['ua'], $j['out']);
+    foreach ($jobs as $j) $done[$j['out']] = ['ok' => shot($chrome, $j['url'], $j['width'], $H, $j['ua'], $j['out']), 'status' => 'ok'];
 }
 
 $report = [];
 for ($k = 0; $k < count($jobs); $k += 2) {
     [$jo, $jn] = [$jobs[$k], $jobs[$k + 1]];
-    $okO = !empty($done[$jo['out']]); $okN = !empty($done[$jn['out']]);
-    $r = ['path' => $jo['path'], 'viewport' => $jo['vp'], 'old' => $okO ? 'ok' : 'screenshot failed', 'new' => $okN ? 'ok' : 'screenshot failed'];
+    $so = $done[$jo['out']] ?? ['ok' => false]; $sn = $done[$jn['out']] ?? ['ok' => false];
+    $okO = !empty($so['ok']); $okN = !empty($sn['ok']);
+    $st = fn(array $x, bool $ok) => $ok ? 'ok' : (str_starts_with((string)($x['status'] ?? ''), 'blocked') ? $x['status'] : ($usePlaywright && !empty($x['status']) ? $x['status'] : 'screenshot failed'));
+    $r = ['path' => $jo['path'], 'viewport' => $jo['vp'], 'old' => $st($so, $okO), 'new' => $st($sn, $okN)];
     $A = $okO ? load_png($jo['out']) : null; $B = $okN ? load_png($jn['out']) : null;
     if ($A && $B) {
         $w = $jo['width'];
-        if ($usePlaywright) { $hA = imagesy($A); $hB = imagesy($B); } else { $hA = content_height($A); $hB = content_height($B); }
-        $hh = min($usePlaywright ? 5000 : $H, max($hA, $hB));
-        $ca = imagecreatetruecolor($w, $hh); $cb = imagecreatetruecolor($w, $hh);
-        $white = imagecolorallocate($ca, 255, 255, 255); imagefill($ca, 0, 0, $white); imagefill($cb, 0, 0, imagecolorallocate($cb, 255, 255, 255));
-        imagecopy($ca, $A, 0, 0, 0, 0, $w, min($hh, imagesy($A))); imagecopy($cb, $B, 0, 0, 0, 0, $w, min($hh, imagesy($B)));
-        $out = imagecreatetruecolor($w * 3 + 20, $hh);
-        imagefill($out, 0, 0, imagecolorallocate($out, 136, 136, 136));
-        imagecopy($out, $ca, 0, 0, 0, 0, $w, $hh);
-        imagecopy($out, $cb, $w + 10, 0, 0, 0, $w, $hh);
-        $red = imagecolorallocate($out, 255, 0, 0);
-        $bad = 0;
-        for ($y = 0; $y < $hh; $y++) for ($x = 0; $x < $w; $x++) {
-            $c1 = imagecolorat($ca, $x, $y); $c2 = imagecolorat($cb, $x, $y);
-            $d = abs((($c1 >> 16) & 255) - (($c2 >> 16) & 255)) + abs((($c1 >> 8) & 255) - (($c2 >> 8) & 255)) + abs(($c1 & 255) - ($c2 & 255));
-            if ($d > 48) { $bad++; imagesetpixel($out, $w * 2 + 20 + $x, $y, 0xFF0000); }
-            else { $g = ((($c1 >> 16) & 255) + (($c1 >> 8) & 255) + ($c1 & 255)) / 3; $v = (int)(200 + $g / 5); imagesetpixel($out, $w * 2 + 20 + $x, $y, ($v << 16) | ($v << 8) | $v); }
+        if ($usePlaywright) { $hA = (int)($so['height'] ?? imagesy($A)); $hB = (int)($sn['height'] ?? imagesy($B)); } else { $hA = content_height($A); $hB = content_height($B); }
+        // a page whose JS runs a layout away (e.g. masonry on mobile: 7,000,000 px tall) cannot be diffed meaningfully
+        $runaway = $usePlaywright && max($hA, $hB) > 2 * MAX_CAPTURE && max($hA, $hB) > 10 * min($hA, $hB);
+        if ($runaway) $r['unreliable'] = ($hA > $hB ? 'old' : 'new') . " page height " . max($hA, $hB) . "px vs " . min($hA, $hB) . "px: layout runaway on that side, not diffed";
+        else {
+            // diff the WHOLE page (a missing/extra region on one side counts against white); the composite PNG shows at most the top MAX_H px
+            $capA = imagesy($A); $capB = imagesy($B);
+            $hFull = $usePlaywright ? max($capA, $capB) : min($H, max($hA, $hB));
+            $hImg = min($hFull, MAX_H);
+            $out = imagecreatetruecolor($w * 3 + 20, $hImg);
+            imagefill($out, 0, 0, imagecolorallocate($out, 136, 136, 136));
+            $white = imagecolorallocate($out, 255, 255, 255);
+            imagefilledrectangle($out, 0, 0, $w - 1, $hImg - 1, $white); imagefilledrectangle($out, $w + 10, 0, 2 * $w + 9, $hImg - 1, $white);
+            imagecopy($out, $A, 0, 0, 0, 0, $w, min($hImg, $capA)); imagecopy($out, $B, $w + 10, 0, 0, 0, $w, min($hImg, $capB));
+            $bad = 0; $wA = imagesx($A); $wB = imagesx($B);
+            for ($y = 0; $y < $hFull; $y++) for ($x = 0; $x < $w; $x++) {
+                $c1 = ($y < $capA && $x < $wA) ? imagecolorat($A, $x, $y) : 0xFFFFFF; $c2 = ($y < $capB && $x < $wB) ? imagecolorat($B, $x, $y) : 0xFFFFFF;
+                $d = abs((($c1 >> 16) & 255) - (($c2 >> 16) & 255)) + abs((($c1 >> 8) & 255) - (($c2 >> 8) & 255)) + abs(($c1 & 255) - ($c2 & 255));
+                if ($d > 48) { $bad++; if ($y < $hImg) imagesetpixel($out, $w * 2 + 20 + $x, $y, 0xFF0000); }
+                elseif ($y < $hImg) { $g = ((($c1 >> 16) & 255) + (($c1 >> 8) & 255) + ($c1 & 255)) / 3; $v = (int)(200 + $g / 5); imagesetpixel($out, $w * 2 + 20 + $x, $y, ($v << 16) | ($v << 8) | $v); }
+            }
+            $file = $outDir . '/' . compare_file_name($jo['path'], $jo['vp']);
+            imagepng($out, $file);
+            $r += ['diffPct' => round(100 * $bad / ($w * $hFull), 2), 'heightOld' => $hA, 'heightNew' => $hB, 'image' => 'migration/compare/' . basename($file)];
+            // a height difference means content was added or lost, even when the overlapping pixels match
+            $delta = abs($hA - $hB);
+            if ($delta > max(50, (int)round(max($hA, $hB) * 0.01))) $r['heightMismatch'] = $delta;
         }
-        $file = $outDir . '/' . (trim($jo['path'], '/') !== '' ? slugify($jo['path']) : 'home') . '-' . $jo['vp'] . '.png';
-        imagepng($out, $file);
-        $r += ['diffPct' => round(100 * $bad / ($w * $hh), 2), 'heightOld' => $hA, 'heightNew' => $hB, 'image' => 'migration/compare/' . basename($file)];
+    }
+    // images stuck unloaded on the new site that load on the old one: a lazy-load / swiper script did not run. By URL, not by count.
+    if (!empty($so['images']) && !empty($sn['images'])) {
+        $r['imagesOld'] = $so['images']['unloaded']; $r['imagesNew'] = $sn['images']['unloaded'];
+        $extra = array_values(array_diff($sn['images']['urls'], $so['images']['urls']));
+        if ($extra) $r['imagesNotLoaded'] = ['extra' => count($extra), 'sample' => array_slice($extra, 0, 8)];
     }
     $report[] = $r;
-    logmsg("compare {$jo['vp']} {$jo['path']} → " . ($r['diffPct'] ?? $r['new']) . '%');
+    logmsg("compare {$jo['vp']} {$jo['path']} → " . (isset($r['unreliable']) ? "NOT DIFFED ({$r['unreliable']})" : ($r['diffPct'] ?? $r['new']) . '%')
+        . (isset($r['heightMismatch']) ? " (height Δ{$r['heightMismatch']}px)" : '')
+        . (isset($r['imagesNotLoaded']) ? " ({$r['imagesNotLoaded']['extra']} more unloaded images than old: {$r['imagesNotLoaded']['sample'][0]})" : ''));
 }
 foreach (glob("$tmp/*") ?: [] as $f) @unlink($f);
 @rmdir($tmp);
 usort($report, fn($x, $y) => ($y['diffPct'] ?? 999) <=> ($x['diffPct'] ?? 999));
 write_json($outDir . '/report.json', $report);
 $ok = array_filter($report, fn($r) => isset($r['diffPct']));
-echo json_encode(['samples' => count($report), 'avgDiffPct' => $ok ? round(array_sum(array_column($ok, 'diffPct')) / count($ok), 2) : null, 'worst' => array_slice($report, 0, 6)], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES), "\n";
+$blocked = array_filter($report, fn($r) => str_starts_with((string)$r['old'], 'blocked') || str_starts_with((string)$r['new'], 'blocked'));
+foreach ($blocked as $b) fwrite(STDERR, "[compare] WARNING {$b['viewport']} {$b['path']} not compared — old: {$b['old']}, new: {$b['new']}\n");
+$unreliable = array_filter($report, fn($r) => isset($r['unreliable']));
+foreach ($unreliable as $u) fwrite(STDERR, "[compare] WARNING {$u['viewport']} {$u['path']} not compared — {$u['unreliable']}\n");
+echo json_encode(['samples' => count($report), 'avgDiffPct' => $ok ? round(array_sum(array_column($ok, 'diffPct')) / count($ok), 2) : null,
+    'blocked' => count($blocked), 'unreliable' => count($unreliable),
+    'heightMismatches' => count(array_filter($report, fn($r) => isset($r['heightMismatch']))),
+    'imageProblems' => count(array_filter($report, fn($r) => isset($r['imagesNotLoaded']))), 'worst' => array_slice($report, 0, 6)], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES), "\n";
