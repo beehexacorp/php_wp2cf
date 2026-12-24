@@ -129,6 +129,13 @@ Only migrate sites you own or are authorised to migrate. Be gentle with small ho
 
 Issues and pull requests are welcome. Say which site type you tested on (theme, page builder, plugins) and attach the relevant part of `migration/verify.json` or `migration/compare/report.json`. Do not include private site data.
 
+## About Beehexa
+
+[Beehexa](https://www.beehexa.com/) builds HexaSync, an integration platform that keeps
+e-commerce stores in sync with ERP, CRM, POS and accounting systems.
+
+**[Company profile](https://www.beehexa.com/resources/slides/company-profile/)** · [Website](https://www.beehexa.com/) · support@beehexa.com
+
 ## Credits and licence
 
 Built by [Beehexa](https://www.beehexa.com/). The Node/Astro edition is wp2cf. Questions: hello@beehexa.com.
